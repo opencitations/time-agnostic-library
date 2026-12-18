@@ -62,8 +62,43 @@ def diff_versions(num_versions: int, dm_step: int) -> list[int]:
     return versions
 
 
+def expected_answers(
+    corpus: Corpus,
+    query_set: QuerySet,
+    index: int,
+    sd_versions: list[int],
+    timestamps: list[str],
+) -> tuple[list[dict], list[dict], dict]:
+    answer_path = corpus.expected_results(query_set, "mat", index + 1)
+    if not answer_path.exists():
+        message = f"Missing Mat answer set: {answer_path}"
+        raise FileNotFoundError(message)
+    answers = parse_mat_answers(answer_path)
+    summaries = [
+        expected_summary(answers, version) for version in range(corpus.num_versions)
+    ]
+    vm = [
+        {"num_results": summary["count"], "digest": summary["digest"]}
+        for summary in summaries
+    ]
+    sd = [expected_delta(answers, 0, version) for version in sd_versions]
+    cv = {
+        "num_results": sum(
+            len(answers[version]) if version in answers else 0
+            for version in range(corpus.num_versions)
+        ),
+        "num_versions": corpus.num_versions,
+        "versions": {
+            timestamps[version]: summaries[version]
+            for version in range(corpus.num_versions)
+        },
+    }
+    return vm, sd, cv
+
+
 def generate(corpus: Corpus) -> dict[str, list[dict]]:
     timestamps = corpus.timestamps()
+    sd_versions = diff_versions(corpus.num_versions, corpus.dm_step)
     all_queries: dict[str, list[dict]] = {"vm": [], "sd": [], "cv": []}
 
     for query_set in corpus.queries:
@@ -78,22 +113,19 @@ def generate(corpus: Corpus) -> dict[str, list[dict]]:
         )
 
         for index, query in enumerate(queries):
-            sparql = to_sparql(query)
-            variables = [term[1:] for term in query if term.startswith("?")]
-            answer_path = corpus.expected_results(query_set, "mat", index + 1)
-            if not answer_path.exists():
-                message = f"Missing Mat answer set: {answer_path}"
-                raise FileNotFoundError(message)
-            answers = parse_mat_answers(answer_path)
-            summaries = [
-                expected_summary(answers, version)
-                for version in range(corpus.num_versions)
-            ]
+            if query_set.results:
+                vm_expected, sd_expected, cv_expected = expected_answers(
+                    corpus, query_set, index, sd_versions, timestamps
+                )
+            else:
+                vm_expected = [None] * corpus.num_versions
+                sd_expected = [None] * len(sd_versions)
+                cv_expected = None
             common = {
                 "pattern_type": query_set.name,
                 "pattern_index": index,
-                "sparql": sparql,
-                "variables": variables,
+                "sparql": to_sparql(query),
+                "variables": [term[1:] for term in query if term.startswith("?")],
             }
             all_queries["vm"].extend(
                 {
@@ -102,10 +134,7 @@ def generate(corpus: Corpus) -> dict[str, list[dict]]:
                     "version_index": version,
                     "timestamp": timestamps[version],
                     "on_time": (timestamps[version], timestamps[version]),
-                    "expected": {
-                        "num_results": summaries[version]["count"],
-                        "digest": summaries[version]["digest"],
-                    },
+                    "expected": vm_expected[version],
                 }
                 for version in vm_versions
             )
@@ -118,9 +147,9 @@ def generate(corpus: Corpus) -> dict[str, list[dict]]:
                     "timestamp_start": timestamps[0],
                     "timestamp_end": timestamps[version],
                     "on_time": (timestamps[0], timestamps[version]),
-                    "expected": expected_delta(answers, 0, version),
+                    "expected": expected,
                 }
-                for version in diff_versions(corpus.num_versions, corpus.dm_step)
+                for version, expected in zip(sd_versions, sd_expected, strict=True)
             )
             all_queries["cv"].append(
                 {
@@ -128,17 +157,7 @@ def generate(corpus: Corpus) -> dict[str, list[dict]]:
                     "type": "cv",
                     "on_time": None,
                     "timestamps": timestamps,
-                    "expected": {
-                        "num_results": sum(
-                            len(answers[version]) if version in answers else 0
-                            for version in range(corpus.num_versions)
-                        ),
-                        "num_versions": corpus.num_versions,
-                        "versions": {
-                            timestamps[version]: summaries[version]
-                            for version in range(corpus.num_versions)
-                        },
-                    },
+                    "expected": cv_expected,
                 }
             )
 
