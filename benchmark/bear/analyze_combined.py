@@ -38,6 +38,8 @@ CORPORA = {
     "bear-a": {
         "label": "BEAR-A (58 ver.)",
         "linestyle": (0, (1, 2)),
+        "alpha": 1,
+        "zorder": 2,
         "hatch": "..",
         "query_sets": (
             "s-low",
@@ -57,13 +59,25 @@ CORPORA = {
     "bear-b-daily": {
         "label": "daily (89 ver.)",
         "linestyle": "-",
+        "alpha": 1,
+        "zorder": 2,
         "hatch": "",
         "query_sets": ("p", "po"),
     },
     "bear-b-hourly": {
         "label": "hourly (1,299 ver.)",
         "linestyle": (0, (8, 4)),
+        "alpha": 1,
+        "zorder": 2,
         "hatch": "//",
+        "query_sets": ("p", "po"),
+    },
+    "bear-b-instant": {
+        "label": "instant (21,046 ver.)",
+        "linestyle": "-",
+        "alpha": 0.4,
+        "zorder": 1,
+        "hatch": "xx",
         "query_sets": ("p", "po"),
     },
 }
@@ -72,11 +86,10 @@ SYSTEMS = {
     "OSTRICH": "#D55E00",
     "R43ples": "#009E73",
 }
-# Where the min/max annotation of each TAL line sits: (x position, below the line).
-TAL_ANNOTATIONS = {
-    "bear-a": (60, True),
-    "bear-b-daily": (20, False),
-    "bear-b-hourly": (75, False),
+LEGEND_POSITIONS = {
+    "TAL": ("upper left", 42),
+    "OSTRICH": ("lower left", 0.26),
+    "R43ples": ("upper left", 9_000),
 }
 
 
@@ -118,47 +131,36 @@ def _format_ms_label(ms: float) -> str:
         return f"{ms / 60_000:.1f} min"
     if ms >= 1_000:
         return f"{ms / 1_000:.1f} s"
+    if ms < 0.1:
+        return f"{ms:.3f} ms"
+    if ms < 1:
+        return f"{ms:.2f} ms"
     return f"{ms:.1f} ms"
 
 
+def _format_range(vals: list[float]) -> str:
+    low = _format_ms_label(min(vals))
+    high = _format_ms_label(max(vals))
+    low_value, low_unit = low.split()
+    return f"{low_value if high.endswith(f' {low_unit}') else low} to {high}"
+
+
 def _plot_line(
-    ax: Axes, data: dict[int, float], system: str, corpus: Corpus
-) -> tuple[list[float], list[float]]:
+    ax: Axes,
+    data: dict[int, float],
+    system: str,
+    corpus: Corpus,
+) -> None:
     pct, vals = _normalize_keys(data)
     ax.plot(
         pct,
         vals,
         color=SYSTEMS[system],
         linestyle=corpus.style["linestyle"],
+        alpha=corpus.style["alpha"],
+        zorder=corpus.style["zorder"],
         linewidth=1.5,
-        label=f"{system} {corpus.style['label']}",
-    )
-    return pct, vals
-
-
-def _annotate_line_range(
-    ax: Axes,
-    pct: list[float],
-    vals: list[float],
-    color: str,
-    *,
-    x_pos: float | None = None,
-    below: bool = False,
-) -> None:
-    if x_pos is not None:
-        closest_idx = min(range(len(pct)), key=lambda i: abs(pct[i] - x_pos))
-    else:
-        closest_idx = len(vals) // 2
-    label = f"{_format_ms_label(min(vals))} → {_format_ms_label(max(vals))}"
-    ax.annotate(
-        label,
-        xy=(pct[closest_idx], vals[closest_idx]),
-        xytext=(0, -6) if below else (0, 4),
-        textcoords="offset points",
-        fontsize=8,
-        color=color,
-        ha="center",
-        va="top" if below else "bottom",
+        label=f"{corpus.style['label']}: {_format_range(vals)}",
     )
 
 
@@ -178,13 +180,29 @@ def _plot_lines(ax: Axes, corpora: list[Corpus], query_type: str) -> None:
             )
             tal.pop(corpus.last_version, None)
             r43ples.pop(corpus.last_version, None)
-        pct, vals = _plot_line(ax, tal, "TAL", corpus)
-        x_pos, below = TAL_ANNOTATIONS[corpus.name]
-        _annotate_line_range(ax, pct, vals, SYSTEMS["TAL"], x_pos=x_pos, below=below)
+        _plot_line(ax, tal, "TAL", corpus)
         _plot_line(ax, ostrich, "OSTRICH", corpus)
         if r43ples:
-            pct, vals = _plot_line(ax, r43ples, "R43ples", corpus)
-            _annotate_line_range(ax, pct, vals, SYSTEMS["R43ples"])
+            _plot_line(ax, r43ples, "R43ples", corpus)
+
+
+def _add_system_legends(ax: Axes) -> None:
+    for system, color in SYSTEMS.items():
+        loc, lookup_time = LEGEND_POSITIONS[system]
+        legend = ax.legend(
+            handles=[line for line in ax.lines if line.get_color() == color],
+            title=system,
+            title_fontproperties={"size": 8, "weight": "bold"},
+            alignment="left",
+            fontsize=7.5,
+            handlelength=3,
+            ncol=2,
+            loc=loc,
+            bbox_to_anchor=(0.01, lookup_time),
+            bbox_transform=ax.get_yaxis_transform(),
+            borderaxespad=0,
+        )
+        ax.add_artist(legend)
 
 
 def plot_vm_combined(corpora: list[Corpus], plot_dir: Path) -> None:
@@ -194,13 +212,7 @@ def plot_vm_combined(corpora: list[Corpus], plot_dir: Path) -> None:
     ax.set_xlabel("Version (% of total)")
     ax.set_ylabel("Lookup time (ms)")
     ax.set_title("VM: median across all triple patterns")
-    ax.legend(
-        fontsize=8,
-        handlelength=3,
-        ncol=2,
-        loc="center left",
-        bbox_to_anchor=(0.01, 0.38),
-    )
+    _add_system_legends(ax)
     ax.grid(visible=True, alpha=0.3)
     fig.tight_layout()
     _save_plot(fig, plot_dir, "vm_comparison")
@@ -213,23 +225,17 @@ def plot_dm_combined(corpora: list[Corpus], plot_dir: Path) -> None:
     ax.set_xlabel("Delta target version (% of total)")
     ax.set_ylabel("Lookup time (ms)")
     ax.set_title("DM: median across all triple patterns from V0")
-    ax.legend(
-        fontsize=8,
-        handlelength=3,
-        ncol=2,
-        loc="center left",
-        bbox_to_anchor=(0.01, 0.38),
-    )
+    _add_system_legends(ax)
     ax.grid(visible=True, alpha=0.3)
     fig.tight_layout()
     _save_plot(fig, plot_dir, "dm_comparison")
 
 
 def plot_vq_combined(corpora: list[Corpus], plot_dir: Path) -> None:
-    fig, ax = plt.subplots(figsize=(7, 5))
+    fig, ax = plt.subplots(figsize=(9, 5))
     groups = list(SYSTEMS)
     x = np.arange(len(groups))
-    width = 0.8 / len(corpora)
+    width = 0.9 / len(corpora)
     for index, corpus in enumerate(corpora):
         values = [
             load_tal_vq_median(corpus.tal["results"]["cv"]),
