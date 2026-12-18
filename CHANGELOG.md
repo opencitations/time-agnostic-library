@@ -1,3 +1,9 @@
+## [8.1.1](https://github.com/opencitations/time-agnostic-library/compare/8.1.0...8.1.1) (2026-12-18)
+
+### Bug Fixes
+
+* **benchmark:** parse BEAR-B-instant queries, which have no answer sets [release] ([07aa47c](https://github.com/opencitations/time-agnostic-library/commit/07aa47c97986b47b08c734396f6380b1c05eacb1))
+
 # [8.1.0](https://github.com/opencitations/time-agnostic-library/compare/8.0.1...8.1.0) (2026-11-07)
 
 
