@@ -7,10 +7,10 @@ import os
 TRIPLESTORE = os.environ.get("TRIPLESTORE", "virtuoso")
 
 _ENDPOINTS = {
-    "virtuoso": "http://127.0.0.1:41720/sparql",
-    "blazegraph": "http://127.0.0.1:41730/bigdata/namespace/tal/sparql",
-    "fuseki": "http://127.0.0.1:41740/tal",
-    "graphdb": "http://127.0.0.1:41750/repositories/tal",
+    "virtuoso": "http://127.0.0.1:21720/sparql",
+    "blazegraph": "http://127.0.0.1:21730/bigdata/namespace/tal/sparql",
+    "fuseki": "http://127.0.0.1:21740/tal",
+    "graphdb": "http://127.0.0.1:21750/repositories/tal",
     "qlever": "http://127.0.0.1:17600",
 }
 

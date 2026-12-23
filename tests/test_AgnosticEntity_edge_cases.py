@@ -207,7 +207,7 @@ class TestAgnosticEntityEdgeCases:
     def test_query_dataset_with_non_quadstore(self, mock_sparql_class):
         non_quadstore_config = CONFIG.copy()
         non_quadstore_config["dataset"] = {
-            "triplestore_urls": ["http://127.0.0.1:41720/sparql"],
+            "triplestore_urls": ["http://127.0.0.1:21720/sparql"],
             "file_paths": [],
             "is_quadstore": False,
         }
@@ -233,7 +233,7 @@ class TestAgnosticEntityEdgeCases:
     def test_find_reverse_related_entities_with_non_quadstore(self, mock_sparql_class):
         non_quadstore_config = CONFIG.copy()
         non_quadstore_config["dataset"] = {
-            "triplestore_urls": ["http://127.0.0.1:41720/sparql"],
+            "triplestore_urls": ["http://127.0.0.1:21720/sparql"],
             "file_paths": [],
             "is_quadstore": False,
         }

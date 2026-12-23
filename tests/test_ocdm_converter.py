@@ -7,6 +7,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pyoxigraph import NamedNode, RdfFormat, Store
+
 from time_agnostic_library.ocdm_converter import (
     OCDMConverter,
     _build_update_query,
@@ -440,6 +442,176 @@ class TestOCDMConverterCB:
             prov_text = prov_out.read_text()
             assert "specializationOf" in prov_text
             assert "invalidatedAtTime" in prov_text
+
+
+class TestIncrementalConversion:
+    GRAPH = "http://example.com/graph/"
+    TIMESTAMPS = (
+        datetime(2021, 5, 7, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2021, 5, 8, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2021, 5, 9, 9, 0, 0, tzinfo=timezone.utc),
+    )
+    E1_PROV = "<http://example.com/e1/prov/>"
+    E1_SE2 = "<http://example.com/e1/prov/se/2>"
+
+    def _history(self, tmp: Path) -> tuple[Path, list[tuple[Path, Path]]]:
+        contents = {
+            "initial.nt": (
+                '<http://example.com/e1> <http://example.com/p> "value1" .\n'
+                '<http://example.com/e2> <http://example.com/p> "value2" .\n'
+            ),
+            "added1.nt": (
+                '<http://example.com/e1> <http://example.com/p> "value1_new" .\n'
+                '<http://example.com/e3> <http://example.com/p> "value3" .\n'
+            ),
+            "deleted1.nt": (
+                '<http://example.com/e1> <http://example.com/p> "value1" .\n'
+            ),
+            "added2.nt": "",
+            "deleted2.nt": (
+                '<http://example.com/e2> <http://example.com/p> "value2" .\n'
+            ),
+        }
+        for name, content in contents.items():
+            (tmp / name).write_text(content)
+        return tmp / "initial.nt", [
+            (tmp / "added1.nt", tmp / "deleted1.nt"),
+            (tmp / "added2.nt", tmp / "deleted2.nt"),
+        ]
+
+    def test_one_changeset_at_a_time_matches_the_whole_history(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            initial, changesets = self._history(tmp)
+            converter = OCDMConverter(self.GRAPH, "http://example.com/agent")
+            converter.convert_from_cb(
+                initial,
+                changesets,
+                list(self.TIMESTAMPS),
+                tmp / "dataset.nq",
+                tmp / "provenance.nq",
+            )
+
+            conversion = converter.start_from_cb(initial, self.TIMESTAMPS[0])
+            provenance = list(conversion.initial_provenance())
+            for timestamp, (added, deleted) in zip(
+                self.TIMESTAMPS[1:], changesets, strict=True
+            ):
+                recorded = conversion.changes(
+                    _read_and_group(added), _read_and_group(deleted), timestamp
+                )
+                provenance.append(recorded.provenance)
+            provenance.append(conversion.invalidations())
+
+            whole_history = (tmp / "provenance.nq").read_text()
+            assert sorted("".join(provenance).splitlines()) == sorted(
+                whole_history.splitlines()
+            )
+            assert conversion.state == {
+                "http://example.com/e1": {("<http://example.com/p>", '"value1_new"')},
+                "http://example.com/e3": {("<http://example.com/p>", '"value3"')},
+            }
+
+    def test_recorded_updates_leave_a_store_like_the_whole_conversion(self):
+        timestamps = [
+            *self.TIMESTAMPS,
+            datetime(2021, 5, 10, 9, 0, 0, tzinfo=timezone.utc),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            initial, changesets = self._history(tmp)
+            # The file that emptied an entity, read as additions, restores it.
+            changesets.append((tmp / "deleted2.nt", tmp / "added2.nt"))
+            converter = OCDMConverter(self.GRAPH, "http://example.com/agent")
+
+            # Two changesets leave an entity without triples, the third restores it.
+            for length in (2, 3):
+                whole = tmp / f"whole{length}"
+                converter.convert_from_cb(
+                    initial,
+                    changesets[:length],
+                    timestamps[: length + 1],
+                    whole / "dataset.nq",
+                    whole / "provenance.nq",
+                )
+                expected = Store()
+                expected.load(path=whole / "dataset.nq")
+                expected.load(path=whole / "provenance.nq")
+
+                conversion = converter.start_from_cb(initial, timestamps[0])
+                store = Store()
+                store.load(path=initial, to_graph=NamedNode(self.GRAPH))
+                store.load("".join(conversion.initial_provenance()), RdfFormat.N_QUADS)
+                for changeset, timestamp in zip(
+                    changesets[:length], timestamps[1:], strict=False
+                ):
+                    store.update(conversion.record(*changeset, timestamp))
+
+                assert set(store) == set(expected)
+
+    def test_a_changeset_becomes_one_sparql_update(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            initial, changesets = self._history(Path(tmpdir))
+            converter = OCDMConverter(self.GRAPH, "http://example.com/agent")
+            conversion = converter.start_from_cb(initial, self.TIMESTAMPS[0])
+            update = conversion.record(*changesets[0], self.TIMESTAMPS[1])
+
+        e1_change = (
+            f"DELETE DATA {{ GRAPH <{self.GRAPH}> {{ <http://example.com/e1> "
+            f'<http://example.com/p> "value1" . }} }}; '
+            f"INSERT DATA {{ GRAPH <{self.GRAPH}> {{ <http://example.com/e1> "
+            f'<http://example.com/p> "value1_new" . }} }}'
+        )
+        assert e1_change in update
+        assert (
+            f"GRAPH {self.E1_PROV} {{ {self.E1_SE2} "
+            "<http://www.w3.org/ns/prov#wasDerivedFrom> "
+            "<http://example.com/e1/prov/se/1> }"
+        ) in update
+        assert (
+            "GRAPH <http://example.com/e3/prov/> { <http://example.com/e3/prov/se/1> "
+            "<http://www.w3.org/ns/prov#specializationOf> <http://example.com/e3> }"
+        ) in update
+
+    def test_an_emptied_entity_is_invalidated_until_it_comes_back(self):
+        invalidation = (
+            "GRAPH <http://example.com/e2/prov/> { <http://example.com/e2/prov/se/2> "
+            "<http://www.w3.org/ns/prov#invalidatedAtTime> "
+            '"2021-05-09T09:00:00+00:00"'
+            "^^<http://www.w3.org/2001/XMLSchema#dateTime> }"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            initial, changesets = self._history(tmp)
+            converter = OCDMConverter(self.GRAPH, "http://example.com/agent")
+            conversion = converter.start_from_cb(initial, self.TIMESTAMPS[0])
+            conversion.record(*changesets[0], self.TIMESTAMPS[1])
+            emptying = conversion.record(*changesets[1], self.TIMESTAMPS[2])
+            # The file that emptied the entity, read as additions, restores it.
+            restoring = conversion.record(
+                tmp / "deleted2.nt",
+                tmp / "added2.nt",
+                datetime(2021, 5, 10, 9, 0, 0, tzinfo=timezone.utc),
+            )
+
+        assert emptying.endswith(f"{invalidation} }}")
+        assert "DELETE DATA { GRAPH <http://example.com/e2/prov/>" not in emptying
+        assert f"DELETE DATA {{ {invalidation} }}" in restoring
+        assert restoring.count("invalidatedAtTime") == 1
+
+    def test_changesets_go_through_the_term_normalizer(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            initial, changesets = self._history(Path(tmpdir))
+            converter = OCDMConverter(
+                self.GRAPH,
+                "http://example.com/agent",
+                term_normalizer=lambda term: term.replace("value", "normalized"),
+            )
+            conversion = converter.start_from_cb(initial, self.TIMESTAMPS[0])
+            update = conversion.record(*changesets[0], self.TIMESTAMPS[1])
+
+        assert '"normalized1_new"' in update
+        assert "value" not in update
 
 
 class TestCompressedOutput:

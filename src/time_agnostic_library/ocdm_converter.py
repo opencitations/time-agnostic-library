@@ -5,11 +5,11 @@
 import gzip
 import re
 from collections import defaultdict
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 PROV_NS = "http://www.w3.org/ns/prov#"
 OCO_NS = "https://w3id.org/oc/ontology/"
@@ -147,6 +147,11 @@ def _open_for_writing(filepath: Path):
     return filepath.open("w", encoding="utf-8")
 
 
+def _open_output(filepath: Path):
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    return _open_for_writing(filepath)
+
+
 def read_ntriples_file(
     filepath: Path,
     term_normalizer: Callable[[str], str] | None = None,
@@ -223,66 +228,84 @@ def _escape_sparql_for_nquads(query: str) -> str:
     return escaped.replace("\t", "\\t")
 
 
-class _ProvenanceWriter:
+def _nquads_update(operation: str, nquads: str) -> str:
+    groups = []
+    # Every statement ends with a line feed, which leaves an empty last item.
+    for line in nquads.split("\n")[:-1]:
+        triple, graph, _ = line.rsplit(" ", 2)
+        groups.append(f"GRAPH {graph} {{ {triple} }}")
+    return f"{operation} DATA {{ {' '.join(groups)} }}"
+
+
+class _ProvenanceSerializer:
     """Serializes the provenance of every entity while the diffs are computed."""
 
     def __init__(
         self,
-        out,
         data_graph_uri: str,
         agent_uri: str,
-        timestamps: list[datetime],
+        created_at: datetime,
     ) -> None:
-        self._out = out
         self._data_graph_uri = data_graph_uri
         self._agent_uri = agent_uri
-        self._timestamps = timestamps
+        self._created_at = _format_timestamp(created_at)
         self._changes: dict[str, int] = {}
-        # Entities whose last change left them without triples, and the version
-        # it happened at. A reappearance removes the entry, so what is left at
-        # the end are the entities to mark as invalidated.
-        self._emptied_at: dict[str, int] = {}
+        # Entities whose last change left them without triples, and when it
+        # happened. A reappearance removes the entry, so what is left at the
+        # end are the entities to mark as invalidated.
+        self._emptied_at: dict[str, datetime] = {}
 
-    def created(self, entity_uri: str) -> None:
-        """Record an entity the conversion has not seen before."""
+    def register(self, entity_uri: str) -> bool:
+        """Start counting the changes of an entity, unless it is already known."""
         if entity_uri in self._changes:
-            return
+            return False
         self._changes[entity_uri] = 0
+        return True
+
+    def creation(self, entity_uri: str) -> str:
         prov_graph = f"<{entity_uri}/prov/>"
         se1_uri = f"<{entity_uri}/prov/se/1>"
-        t0 = _format_timestamp(self._timestamps[0])
-        self._out.write(
+        return (
             f"{se1_uri} <{PROV_NS}specializationOf> <{entity_uri}> {prov_graph} .\n"
-            f'{se1_uri} <{PROV_NS}generatedAtTime> "{t0}"^^<{XSD_NS}dateTime> '
-            f"{prov_graph} .\n"
+            f'{se1_uri} <{PROV_NS}generatedAtTime> "{self._created_at}"'
+            f"^^<{XSD_NS}dateTime> {prov_graph} .\n"
             f"{se1_uri} <{PROV_NS}wasAttributedTo> <{self._agent_uri}> {prov_graph} .\n"
             f'{se1_uri} <{DCTERMS_NS}description> "The entity has been created." '
             f"{prov_graph} .\n"
         )
 
+    def created(self, entity_uri: str) -> str:
+        """Return the creation snapshot of an entity not seen before."""
+        return self.creation(entity_uri) if self.register(entity_uri) else ""
+
     def changed(
         self,
         entity_uri: str,
-        version_idx: int,
+        timestamp: datetime,
         deleted_po: set[tuple[str, str]],
         added_po: set[tuple[str, str]],
         *,
         emptied: bool,
-    ) -> None:
+    ) -> tuple[str, str]:
+        """Return the update query of a change and the snapshot that records it."""
         se_num = self._changes[entity_uri] + 2
         self._changes[entity_uri] += 1
         prov_graph = f"<{entity_uri}/prov/>"
         se_uri = f"<{entity_uri}/prov/se/{se_num}>"
         prev_se_uri = f"<{entity_uri}/prov/se/{se_num - 1}>"
-        timestamp = _format_timestamp(self._timestamps[version_idx])
         update_query = _build_update_query(
             entity_uri, self._data_graph_uri, deleted_po, added_po
         )
         escaped_query = _escape_sparql_for_nquads(update_query)
 
-        self._out.write(
+        if emptied:
+            self._emptied_at[entity_uri] = timestamp
+        else:
+            self._emptied_at.pop(entity_uri, None)
+
+        return update_query, (
             f"{se_uri} <{PROV_NS}specializationOf> <{entity_uri}> {prov_graph} .\n"
-            f'{se_uri} <{PROV_NS}generatedAtTime> "{timestamp}"'
+            f'{se_uri} <{PROV_NS}generatedAtTime> "{_format_timestamp(timestamp)}"'
             f"^^<{XSD_NS}dateTime> {prov_graph} .\n"
             f"{se_uri} <{PROV_NS}wasAttributedTo> <{self._agent_uri}> {prov_graph} .\n"
             f'{se_uri} <{OCO_NS}hasUpdateQuery> "{escaped_query}" {prov_graph} .\n'
@@ -291,20 +314,114 @@ class _ProvenanceWriter:
             f"{se_uri} <{PROV_NS}wasDerivedFrom> {prev_se_uri} {prov_graph} .\n"
         )
 
-        if emptied:
-            self._emptied_at[entity_uri] = version_idx
-        else:
-            self._emptied_at.pop(entity_uri, None)
+    def invalidation(self, entity_uri: str) -> str:
+        """Return what invalidates the last snapshot of an entity without triples."""
+        if entity_uri not in self._emptied_at:
+            return ""
+        timestamp = _format_timestamp(self._emptied_at[entity_uri])
+        return (
+            f"<{entity_uri}/prov/se/{self._changes[entity_uri] + 1}> "
+            f'<{PROV_NS}invalidatedAtTime> "{timestamp}"'
+            f"^^<{XSD_NS}dateTime> <{entity_uri}/prov/> .\n"
+        )
 
-    def finish(self) -> None:
+    def finish(self) -> str:
         """Mark as invalidated the entities that never came back."""
-        for entity_uri, version_idx in self._emptied_at.items():
-            se_num = self._changes[entity_uri] + 1
-            self._out.write(
-                f"<{entity_uri}/prov/se/{se_num}> <{PROV_NS}invalidatedAtTime> "
-                f'"{_format_timestamp(self._timestamps[version_idx])}"'
-                f"^^<{XSD_NS}dateTime> <{entity_uri}/prov/> .\n"
-            )
+        return "".join(map(self.invalidation, self._emptied_at))
+
+
+class RecordedChanges(NamedTuple):
+    """What a changeset becomes once converted.
+
+    `data_updates` holds one SPARQL update per changed entity, and `provenance`
+    the N-Quads of the snapshots that record them.
+    """
+
+    data_updates: list[str]
+    provenance: str
+
+
+class IncrementalConversion:
+    """Converts a change-based history one changeset at a time.
+
+    Each changeset is converted when it arrives, so a running triplestore can
+    receive a history version by version. `state` holds the current triples of
+    every entity, grouped by subject.
+    """
+
+    def __init__(
+        self,
+        data_graph_uri: str,
+        agent_uri: str,
+        initial_state: dict[str, set[tuple[str, str]]],
+        created_at: datetime,
+        term_normalizer: Callable[[str], str] | None = None,
+    ) -> None:
+        self.state: dict[str, set[tuple[str, str]]] = defaultdict(set, initial_state)
+        self._term_normalizer = term_normalizer
+        self._initial_entities = tuple(initial_state)
+        self._serializer = _ProvenanceSerializer(data_graph_uri, agent_uri, created_at)
+        for entity_uri in self._initial_entities:
+            self._serializer.register(entity_uri)
+
+    def initial_provenance(self) -> Iterator[str]:
+        """Yield the creation snapshot of every entity of the initial snapshot."""
+        return map(self._serializer.creation, self._initial_entities)
+
+    def record(self, added_file: Path, deleted_file: Path, timestamp: datetime) -> str:
+        """Return the SPARQL update that records the changeset in the two files.
+
+        An entity the changeset leaves without triples is marked as invalidated
+        by the same update, and the mark is withdrawn if a later changeset
+        brings the entity back.
+        """
+        added_by_subject = _read_and_group(added_file, self._term_normalizer)
+        deleted_by_subject = _read_and_group(deleted_file, self._term_normalizer)
+        changed = deleted_by_subject.keys() | added_by_subject.keys()
+        withdrawn = "".join(map(self._serializer.invalidation, changed))
+        recorded = self.changes(added_by_subject, deleted_by_subject, timestamp)
+        invalidated = "".join(map(self._serializer.invalidation, changed))
+
+        withdrawal = [_nquads_update("DELETE", withdrawn)] if withdrawn else []
+        insertion = _nquads_update("INSERT", recorded.provenance + invalidated)
+        return "; ".join([*recorded.data_updates, *withdrawal, insertion])
+
+    def changes(
+        self,
+        added_by_subject: dict[str, set[tuple[str, str]]],
+        deleted_by_subject: dict[str, set[tuple[str, str]]],
+        timestamp: datetime,
+    ) -> RecordedChanges:
+        """Apply a changeset already grouped by subject and return what it becomes."""
+        data_updates = []
+        snapshots = []
+        for entity_uri in deleted_by_subject.keys() | added_by_subject.keys():
+            snapshots.append(self._serializer.created(entity_uri))
+            deleted_po = deleted_by_subject.get(entity_uri, set())
+            added_po = added_by_subject.get(entity_uri, set())
+
+            self.state[entity_uri] -= deleted_po
+            self.state[entity_uri] |= added_po
+
+            emptied = not self.state[entity_uri]
+            if emptied:
+                del self.state[entity_uri]
+
+            if deleted_po or added_po:
+                update_query, snapshot = self._serializer.changed(
+                    entity_uri, timestamp, deleted_po, added_po, emptied=emptied
+                )
+                data_updates.append(update_query)
+                snapshots.append(snapshot)
+        return RecordedChanges(data_updates, "".join(snapshots))
+
+    def invalidations(self) -> str:
+        """Return what invalidates the entities left without triples so far.
+
+        A conversion that writes the whole provenance at once adds it after the
+        last changeset; `record` keeps a triplestore aligned by itself.
+        """
+        return self._serializer.finish()
 
 
 class OCDMConverter:
@@ -327,12 +444,15 @@ class OCDMConverter:
     ) -> None:
         prev_by_subject: dict[str, set[tuple[str, str]]] = {}
         latest_by_subject: dict[str, set[tuple[str, str]]] = {}
+        serializer = _ProvenanceSerializer(
+            self.data_graph_uri, self.agent_uri, timestamps[0]
+        )
 
         # Prefetch pipeline: a single background thread reads and parses the
         # next IC file while the main thread diffs the current pair. Two
         # consecutive versions are all a conversion ever holds.
         with (
-            self._open_provenance(provenance_output, timestamps) as writer,
+            _open_output(provenance_output) as out,
             ThreadPoolExecutor(max_workers=1) as executor,
         ):
             future = executor.submit(_read_and_group, ic_files[0], self.term_normalizer)
@@ -347,8 +467,7 @@ class OCDMConverter:
                         self.term_normalizer,
                     )
 
-                for entity_uri in cur_by_subject:
-                    writer.created(entity_uri)
+                out.writelines(map(serializer.created, cur_by_subject))
 
                 if version_idx > 0:
                     for entity_uri in prev_by_subject.keys() | cur_by_subject.keys():
@@ -357,17 +476,20 @@ class OCDMConverter:
                         deleted_po = prev_po - cur_po
                         added_po = cur_po - prev_po
                         if deleted_po or added_po:
-                            writer.changed(
+                            _, snapshot = serializer.changed(
                                 entity_uri,
-                                version_idx,
+                                timestamps[version_idx],
                                 deleted_po,
                                 added_po,
                                 emptied=not cur_po,
                             )
+                            out.write(snapshot)
 
                 prev_by_subject = cur_by_subject
                 if version_idx == len(ic_files) - 1:
                     latest_by_subject = cur_by_subject
+
+            out.write(serializer.finish())
 
         self._write_dataset(dataset_output, latest_by_subject)
 
@@ -379,21 +501,16 @@ class OCDMConverter:
         dataset_output: Path,
         provenance_output: Path,
     ) -> None:
-        current_state: dict[str, set[tuple[str, str]]] = defaultdict(
-            set, _read_and_group(initial_snapshot, self.term_normalizer)
-        )
+        conversion = self.start_from_cb(initial_snapshot, timestamps[0])
 
         # Read the added and deleted files of each changeset in parallel.
         with (
-            self._open_provenance(provenance_output, timestamps) as writer,
+            _open_output(provenance_output) as out,
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
-            for entity_uri in current_state:
-                writer.created(entity_uri)
+            out.writelines(conversion.initial_provenance())
 
             for changeset_idx, (added_file, deleted_file) in enumerate(changesets):
-                version_idx = changeset_idx + 1
-
                 fut_del = executor.submit(
                     _read_and_group, deleted_file, self.term_normalizer
                 )
@@ -402,47 +519,31 @@ class OCDMConverter:
                 )
                 deleted_by_subject = fut_del.result()
                 added_by_subject = fut_add.result()
+                recorded = conversion.changes(
+                    added_by_subject, deleted_by_subject, timestamps[changeset_idx + 1]
+                )
+                out.write(recorded.provenance)
 
-                for entity_uri in deleted_by_subject.keys() | added_by_subject.keys():
-                    writer.created(entity_uri)
-                    deleted_po = deleted_by_subject.get(entity_uri, set())
-                    added_po = added_by_subject.get(entity_uri, set())
+            out.write(conversion.invalidations())
 
-                    current_state[entity_uri] -= deleted_po
-                    current_state[entity_uri] |= added_po
+        self._write_dataset(dataset_output, conversion.state)
 
-                    emptied = not current_state[entity_uri]
-                    if emptied:
-                        del current_state[entity_uri]
-
-                    if deleted_po or added_po:
-                        writer.changed(
-                            entity_uri,
-                            version_idx,
-                            deleted_po,
-                            added_po,
-                            emptied=emptied,
-                        )
-
-        self._write_dataset(dataset_output, current_state)
-
-    @contextmanager
-    def _open_provenance(
-        self, provenance_output: Path, timestamps: list[datetime]
-    ) -> Generator[_ProvenanceWriter]:
-        provenance_output.parent.mkdir(parents=True, exist_ok=True)
-        with _open_for_writing(Path(provenance_output)) as out:
-            writer = _ProvenanceWriter(
-                out, self.data_graph_uri, self.agent_uri, timestamps
-            )
-            yield writer
-            writer.finish()
+    def start_from_cb(
+        self, initial_snapshot: Path, created_at: datetime
+    ) -> IncrementalConversion:
+        """Start converting a change-based history one changeset at a time."""
+        return IncrementalConversion(
+            self.data_graph_uri,
+            self.agent_uri,
+            _read_and_group(initial_snapshot, self.term_normalizer),
+            created_at,
+            self.term_normalizer,
+        )
 
     def _write_dataset(
         self, dataset_output: Path, latest_by_subject: dict[str, set[tuple[str, str]]]
     ) -> None:
-        dataset_output.parent.mkdir(parents=True, exist_ok=True)
-        with _open_for_writing(Path(dataset_output)) as out:
+        with _open_output(dataset_output) as out:
             for entity_uri in sorted(latest_by_subject):
                 out.writelines(
                     f"<{entity_uri}> {p} {o} <{self.data_graph_uri}> .\n"

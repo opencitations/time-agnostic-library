@@ -68,6 +68,9 @@ dev = [
 ]
 
 [tool.pyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.10"
 include = ["src", "tests", "benchmark"]
 exclude = ["benchmark/bear/data"]
 

@@ -31,6 +31,7 @@ DATA_DIR = SCRIPT_DIR / "data"
 OSTRICH_DIR = DATA_DIR / "ostrich"
 QUERIES_DIR = OSTRICH_DIR / "queries"
 IMAGE_NAME = SYSTEM_IMAGES["ostrich"]
+TIME_FIELDS = {"vm": "median_us", "dm": "median_us", "vq": "lookup_us"}
 
 DEFAULT_GROUP_TIMEOUT_S = 3600
 
@@ -133,12 +134,11 @@ def parse_ostrich_output(raw_output: str) -> list[dict]:
                     "results": int(parts[7]),
                 }
             )
-        elif current_section == "vq" and len(parts) >= 5:
+        elif current_section == "vq" and len(parts) >= 6:
             current_pattern["vq"].append(
                 {
-                    "median_us": float(parts[2]),
-                    "lookup_us": float(parts[3]),
-                    "results": int(parts[4]),
+                    "lookup_us": float(parts[4]),
+                    "results": int(parts[5]),
                 }
             )
 
@@ -199,7 +199,7 @@ def build_per_version_detail(all_patterns: dict[str, list[dict]]) -> dict:
                 {
                     "pattern_type": pattern_type,
                     "pattern_index": pattern_index,
-                    "median_us": entry["median_us"],
+                    "lookup_us": entry["lookup_us"],
                     "results": entry["results"],
                 }
                 for entry in pattern["vq"]
@@ -223,7 +223,7 @@ def build_per_version_detail(all_patterns: dict[str, list[dict]]) -> dict:
 def aggregate_results(all_patterns: dict[str, list[dict]]) -> dict:
     results = {}
 
-    for query_type in ["vm", "dm", "vq"]:
+    for query_type, time_field in TIME_FIELDS.items():
         all_medians_us = []
         by_pattern_type = {}
 
@@ -231,7 +231,7 @@ def aggregate_results(all_patterns: dict[str, list[dict]]) -> dict:
             pattern_medians = []
             for pattern in patterns:
                 entries = pattern[query_type]
-                pattern_medians.extend(entry["median_us"] for entry in entries)
+                pattern_medians.extend(entry[time_field] for entry in entries)
             if pattern_medians:
                 all_medians_us.extend(pattern_medians)
                 by_pattern_type[pattern_type] = {

@@ -85,6 +85,38 @@ Parameters:
 - `dataset_output`: path for the generated dataset N-Quads file
 - `provenance_output`: path for the generated provenance N-Quads file
 
+## One changeset at a time
+
+A change-based history can also be converted as it arrives, for instance to keep a running triplestore up to date. `start_from_cb` reads the initial snapshot, and each call to `record` turns one changeset into a SPARQL update.
+
+```python
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sparqlite import SPARQLClient
+
+from time_agnostic_library.ocdm_converter import OCDMConverter
+
+converter = OCDMConverter(
+    data_graph_uri="http://example.org/data/",
+    agent_uri="http://example.org/agent/1",
+)
+conversion = converter.start_from_cb(
+    initial_snapshot=Path("snapshots/v0.nt"),
+    created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+)
+update = conversion.record(
+    added_file=Path("deltas/added_0-1.nt"),
+    deleted_file=Path("deltas/deleted_0-1.nt"),
+    timestamp=datetime(2024, 1, 2, tzinfo=timezone.utc),
+)
+
+with SPARQLClient("http://localhost:8890/sparql") as client:
+    client.update(update)
+```
+
+`record` writes nothing by itself: it returns the text of a SPARQL update. Once the triplestore runs it, the triples of the changeset are deleted and inserted, and each changed entity gets a provenance snapshot. When a changeset removes every triple of an entity, the same update marks that entity as invalidated.
+
 ## Term normalization
 
 Some SPARQL backends require specific datatype representations, and a source file may carry terms no SPARQL query can address, such as blank nodes and relative IRIs. The `term_normalizer` parameter rewrites subjects and objects as they are parsed, and receives each term in its N-Triples form:

@@ -104,7 +104,7 @@ def _configure_virtuoso() -> None:
 
 def _configure_blazegraph() -> None:
     requests.post(
-        "http://127.0.0.1:41730/bigdata/namespace",
+        "http://127.0.0.1:21730/bigdata/namespace",
         data=_BLAZEGRAPH_NAMESPACE,
         headers={"Content-Type": "application/xml"},
         timeout=60,
@@ -113,7 +113,7 @@ def _configure_blazegraph() -> None:
 
 def _configure_fuseki() -> None:
     requests.post(
-        "http://127.0.0.1:41740/$/datasets",
+        "http://127.0.0.1:21740/$/datasets",
         data=_FUSEKI_DATASET,
         auth=("admin", "admin"),
         headers={"Content-Type": "text/turtle"},
@@ -123,7 +123,7 @@ def _configure_fuseki() -> None:
 
 def _configure_graphdb() -> None:
     requests.post(
-        "http://127.0.0.1:41750/rest/repositories",
+        "http://127.0.0.1:21750/rest/repositories",
         files={"config": ("tal.ttl", _GRAPHDB_REPOSITORY, "text/turtle")},
         timeout=60,
     ).raise_for_status()

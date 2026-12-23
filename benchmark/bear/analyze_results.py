@@ -534,8 +534,8 @@ def _parse_ostrich_raw_files(raw_files: list[Path]) -> list[dict]:
                         "median_us": float(parts[5]),
                     }
                 )
-            elif current_section == "vq" and len(parts) >= 5:
-                current_pattern["vq"].append({"median_us": float(parts[2])})
+            elif current_section == "vq" and len(parts) >= 6:
+                current_pattern["vq"].append({"lookup_us": float(parts[4])})
     return patterns
 
 
@@ -635,7 +635,7 @@ def load_ostrich_vq_median(
     for pat in patterns:
         if pattern_filter and pat["pattern_type"] != pattern_filter:
             continue
-        medians.extend(entry["median_us"] / 1000 for entry in pat["vq"])
+        medians.extend(entry["lookup_us"] / 1000 for entry in pat["vq"])
     return statistics.median(medians)
 
 

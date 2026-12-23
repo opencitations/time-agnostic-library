@@ -149,7 +149,7 @@ class TestSparqlEdgeCases:
         _close_all_clients()
 
         ask_config = copy.deepcopy(CONFIG)
-        ask_config["dataset"]["triplestore_urls"] = ["http://127.0.0.1:41720/sparql"]
+        ask_config["dataset"]["triplestore_urls"] = ["http://127.0.0.1:21720/sparql"]
         ask_config["dataset"]["file_paths"] = []
 
         query = """

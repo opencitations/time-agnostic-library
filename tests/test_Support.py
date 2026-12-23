@@ -22,7 +22,7 @@ class TestSupport:
         self.config_path = "tests/config_support_test.json"
         self.initial_config = {
             "dataset": {
-                "triplestore_urls": ["http://127.0.0.1:41720/sparql"],
+                "triplestore_urls": ["http://127.0.0.1:21720/sparql"],
                 "file_paths": [],
                 "is_quadstore": True,
             },
