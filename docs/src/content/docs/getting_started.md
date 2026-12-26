@@ -15,7 +15,7 @@ pip install time-agnostic-library
 
 ## Requirements
 
-- Python >= 3.10
+- Python >= 3.11
 - A SPARQL triplestore containing RDF data with [OCDM v2.0.1](https://figshare.com/articles/Metadata_for_the_OpenCitations_Corpus/3443876) provenance metadata
 
 ## Quick example

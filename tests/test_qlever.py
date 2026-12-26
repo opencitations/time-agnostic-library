@@ -189,9 +189,7 @@ def test_remote_interval_retains_snapshot_before_threshold(indexed):
     result = _batch_query_provenance_snapshots({BASE + "match"}, config, middle)
     for rows in result.values():
         for row in rows:
-            row["time"] = datetime.fromisoformat(
-                row["time"].replace("Z", "+00:00")
-            ).isoformat()
+            row["time"] = datetime.fromisoformat(row["time"]).isoformat()
     assert {
         entity: sorted(rows, key=lambda row: row["time"])
         for entity, rows in result.items()

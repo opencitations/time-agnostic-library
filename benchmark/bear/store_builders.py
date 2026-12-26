@@ -139,7 +139,7 @@ def wait_for_r43ples() -> None:
         try:
             with requests.get(endpoint, timeout=1):
                 return
-        except (requests.ConnectionError, requests.Timeout):  # noqa: PERF203
+        except (requests.ConnectionError, requests.Timeout):
             time.sleep(1)
     msg = "R43ples did not become ready within 30 attempts."
     raise TimeoutError(msg)

@@ -4,7 +4,7 @@
 
 import gzip
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pyoxigraph import NamedNode, RdfFormat, Store
@@ -328,7 +328,7 @@ class TestEscapeSparql:
 
 class TestFormatTimestamp:
     def test_format(self):
-        dt = datetime(2021, 5, 7, 9, 59, 15, tzinfo=timezone.utc)
+        dt = datetime(2021, 5, 7, 9, 59, 15, tzinfo=UTC)
         assert _format_timestamp(dt) == "2021-05-07T09:59:15+00:00"
 
 
@@ -361,9 +361,9 @@ class TestOCDMConverterIC:
             )
 
             timestamps = [
-                datetime(2021, 5, 7, 9, 0, 0, tzinfo=timezone.utc),
-                datetime(2021, 5, 8, 9, 0, 0, tzinfo=timezone.utc),
-                datetime(2021, 5, 9, 9, 0, 0, tzinfo=timezone.utc),
+                datetime(2021, 5, 7, 9, 0, 0, tzinfo=UTC),
+                datetime(2021, 5, 8, 9, 0, 0, tzinfo=UTC),
+                datetime(2021, 5, 9, 9, 0, 0, tzinfo=UTC),
             ]
             dataset_out = tmp / "dataset.nq"
             prov_out = tmp / "provenance.nq"
@@ -417,9 +417,9 @@ class TestOCDMConverterCB:
             )
 
             timestamps = [
-                datetime(2021, 5, 7, 9, 0, 0, tzinfo=timezone.utc),
-                datetime(2021, 5, 8, 9, 0, 0, tzinfo=timezone.utc),
-                datetime(2021, 5, 9, 9, 0, 0, tzinfo=timezone.utc),
+                datetime(2021, 5, 7, 9, 0, 0, tzinfo=UTC),
+                datetime(2021, 5, 8, 9, 0, 0, tzinfo=UTC),
+                datetime(2021, 5, 9, 9, 0, 0, tzinfo=UTC),
             ]
             dataset_out = tmp / "dataset.nq"
             prov_out = tmp / "provenance.nq"
@@ -447,9 +447,9 @@ class TestOCDMConverterCB:
 class TestIncrementalConversion:
     GRAPH = "http://example.com/graph/"
     TIMESTAMPS = (
-        datetime(2021, 5, 7, 9, 0, 0, tzinfo=timezone.utc),
-        datetime(2021, 5, 8, 9, 0, 0, tzinfo=timezone.utc),
-        datetime(2021, 5, 9, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2021, 5, 7, 9, 0, 0, tzinfo=UTC),
+        datetime(2021, 5, 8, 9, 0, 0, tzinfo=UTC),
+        datetime(2021, 5, 9, 9, 0, 0, tzinfo=UTC),
     )
     E1_PROV = "<http://example.com/e1/prov/>"
     E1_SE2 = "<http://example.com/e1/prov/se/2>"
@@ -515,7 +515,7 @@ class TestIncrementalConversion:
     def test_recorded_updates_leave_a_store_like_the_whole_conversion(self):
         timestamps = [
             *self.TIMESTAMPS,
-            datetime(2021, 5, 10, 9, 0, 0, tzinfo=timezone.utc),
+            datetime(2021, 5, 10, 9, 0, 0, tzinfo=UTC),
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -591,7 +591,7 @@ class TestIncrementalConversion:
             restoring = conversion.record(
                 tmp / "deleted2.nt",
                 tmp / "added2.nt",
-                datetime(2021, 5, 10, 9, 0, 0, tzinfo=timezone.utc),
+                datetime(2021, 5, 10, 9, 0, 0, tzinfo=UTC),
             )
 
         assert emptying.endswith(f"{invalidation} }}")
@@ -634,7 +634,7 @@ class TestCompressedOutput:
             tmp = Path(tmpdir)
             versions = self._versions(tmp)
             timestamps = [
-                datetime(2021, 5, 7 + i, 9, 0, 0, tzinfo=timezone.utc) for i in range(3)
+                datetime(2021, 5, 7 + i, 9, 0, 0, tzinfo=UTC) for i in range(3)
             ]
             converter = OCDMConverter(
                 data_graph_uri="http://example.com/graph/",

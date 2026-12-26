@@ -4,7 +4,7 @@
 
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from time_agnostic_library.support import (
@@ -45,12 +45,12 @@ class TestSupport:
 
     def test_convert_to_datetime(self):
         time_string = "2021-05-21T19:08:56+00:00"
-        expected_output = datetime(2021, 5, 21, 19, 8, 56, tzinfo=timezone.utc)
+        expected_output = datetime(2021, 5, 21, 19, 8, 56, tzinfo=UTC)
         assert convert_to_datetime(time_string) == expected_output
 
     def test_convert_to_datetime_naive(self):
         result = convert_to_datetime("2021-05-21T19:08:56")
-        assert result == datetime(2021, 5, 21, 19, 8, 56, tzinfo=timezone.utc)
+        assert result == datetime(2021, 5, 21, 19, 8, 56, tzinfo=UTC)
 
     def test_generate_config_file(self):
         # Test case 1: Basic configuration with default values

@@ -9,7 +9,7 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rich.console import Console
@@ -556,7 +556,7 @@ def find_latest_run(corpus_name: str, run_label: str) -> Path | None:
 
 
 def create_run_file(corpus_name: str, run_label: str) -> Path:
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     return DATA_DIR / f"benchmark_runs_{corpus_name}_{run_label}_{timestamp}.json"
 
 

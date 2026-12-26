@@ -5,14 +5,14 @@
 """The BEAR corpora and query sets the benchmark runs on."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 BEAR_URL = "https://aic.ai.wu.ac.at/qadlod/bear"
 
 # BEAR does not date its versions, so the benchmark lays them out on a synthetic
 # timeline whose step is the granularity of the corpus.
-BASE_TIMESTAMP = datetime(2015, 8, 1, tzinfo=timezone.utc)
+BASE_TIMESTAMP = datetime(2015, 8, 1, tzinfo=UTC)
 
 DATA_DIR = Path(__file__).parent / "data"
 QUERIES_DIR = DATA_DIR / "queries"

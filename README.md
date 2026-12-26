@@ -17,7 +17,7 @@ SPDX-License-Identifier: ISC
 
 # time-agnostic-library
 
-**time-agnostic-library** is a Python >=3.10 library that allows performing time-travel queries on RDF datasets compliant with the [OCDM v2.0.1](https://figshare.com/articles/Metadata_for_the_OpenCitations_Corpus/3443876) provenance specification.
+**time-agnostic-library** is a Python >=3.11 library that allows performing time-travel queries on RDF datasets compliant with the [OCDM v2.0.1](https://figshare.com/articles/Metadata_for_the_OpenCitations_Corpus/3443876) provenance specification.
 
 Tested on Blazegraph, GraphDB, Apache Jena Fuseki, and OpenLink Virtuoso.
 

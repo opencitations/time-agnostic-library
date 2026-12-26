@@ -7,7 +7,7 @@ import json
 import statistics
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import corpora
@@ -504,7 +504,7 @@ def find_latest_run(corpus_name: str) -> Path | None:
 
 
 def create_run_file(corpus_name: str) -> Path:
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     return DATA_DIR / f"r43ples_runs_{corpus_name}_{timestamp}.json"
 
 

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -190,7 +190,7 @@ def measure_build(system: str, corpus: corpora.Corpus, output: Path) -> dict:
         "system": system,
         "corpus": corpus.name,
         "status": "running",
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": datetime.now(UTC).isoformat(),
         "hardware": hardware_info(),
         "protocol": {
             "schema": "store-build-v1",
