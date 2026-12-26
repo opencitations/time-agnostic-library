@@ -14,7 +14,6 @@ import corpora
 import requests
 from protocol import (
     DEFAULT_REPLICATIONS,
-    DEFAULT_TIMEOUT_S,
     build_manifest,
     docker_image_id,
     hardware_info,
@@ -32,7 +31,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from rich.table import Table
-from store_builders import SYSTEM_IMAGES
+from store_builders import SYSTEM_IMAGES, restore_r43ples
 
 console = Console()
 
@@ -41,6 +40,10 @@ DATA_DIR = SCRIPT_DIR / "data"
 GRAPH_URI = "http://bear.benchmark/dataset"
 R43PLES_PORT = 9998
 SAVE_EVERY = 200
+
+# Query rewriting collects the revision paths of every REVISION clause in one
+# shared filter, so a query over several past revisions returns wrong results.
+QUERY_REWRITING = {"vm": True, "dm": False, "vq": False}
 
 SPARQL_NS = "http://www.w3.org/2005/sparql-results#"
 
@@ -66,17 +69,40 @@ def load_revision_map(corpus_name: str) -> dict[int, int]:
     return {int(k): v for k, v in raw.items()}
 
 
-def build_sparql(pattern: tuple[str, str, str], revision: int) -> str:
-    variables = []
-    for term in pattern:
-        if term.startswith("?") and term not in variables:
-            variables.append(term)
-    projection = " ".join(variables) if variables else "*"
-    subject, predicate, obj = pattern
+def projected_variables(pattern: tuple[str, str, str]) -> str:
+    return " ".join(dict.fromkeys(term for term in pattern if term.startswith("?")))
+
+
+def revision_clause(pattern: tuple[str, str, str], revision: int) -> str:
+    return f'GRAPH <{GRAPH_URI}> REVISION "{revision}" {{ {" ".join(pattern)} . }}'
+
+
+def build_vm_sparql(pattern: tuple[str, str, str], revision: int) -> str:
     return (
-        f'SELECT {projection} WHERE {{ GRAPH <{GRAPH_URI}> REVISION "{revision}" '
-        f"{{ {subject} {predicate} {obj} . }} }}"
+        f"SELECT {projected_variables(pattern)} "
+        f"WHERE {{ {revision_clause(pattern, revision)} }}"
     )
+
+
+def build_dm_sparql(
+    pattern: tuple[str, str, str], start_revision: int, end_revision: int
+) -> str:
+    variables = projected_variables(pattern)
+    return (
+        f"SELECT {variables} (SAMPLE(?side) AS ?change) WHERE {{ "
+        f'{{ {revision_clause(pattern, start_revision)} BIND("removed" AS ?side) }} '
+        f"UNION "
+        f'{{ {revision_clause(pattern, end_revision)} BIND("added" AS ?side) }} '
+        f"}} GROUP BY {variables} HAVING (COUNT(*) = 1)"
+    )
+
+
+def build_vq_sparql(pattern: tuple[str, str, str], revision_map: dict[int, int]) -> str:
+    versions = " UNION ".join(
+        f"{{ {revision_clause(pattern, revision)} BIND({version} AS ?version) }}"
+        for version, revision in sorted(revision_map.items())
+    )
+    return f"SELECT ?version {projected_variables(pattern)} WHERE {{ {versions} }}"
 
 
 def parse_result_rows(response_text: str) -> set[ResultRow]:
@@ -102,33 +128,45 @@ def query_r43ples(
     session: requests.Session,
     sparql: str,
     endpoint: str,
-    timeout_s: int,
+    *,
+    query_rewriting: bool,
 ) -> set[ResultRow]:
-    resp = session.get(
+    data = {"query": sparql}
+    if query_rewriting:
+        data["query_rewriting"] = "true"
+    resp = session.post(
         endpoint,
-        params={"query": sparql, "query_rewriting": "true"},
+        data=data,
         headers={"Accept": "application/sparql-results+xml"},
-        timeout=timeout_s,
     )
     resp.raise_for_status()
     return parse_result_rows(resp.text)
 
 
-def timed_query(
+def measure_query(
     session: requests.Session,
     sparql: str,
     endpoint: str,
-    timeout_s: int,
-) -> tuple[float, int]:
-    start = time.perf_counter()
-    count = query_r43ples(
-        session,
-        sparql,
-        endpoint,
-        timeout_s,
-    )
-    elapsed = time.perf_counter() - start
-    return elapsed, len(count)
+    num_replications: int,
+    *,
+    query_type: str,
+) -> dict[str, float | int | list[float]]:
+    query_rewriting = QUERY_REWRITING[query_type]
+    query_r43ples(session, sparql, endpoint, query_rewriting=query_rewriting)
+    times = []
+    counts = []
+    for _ in range(num_replications):
+        start = time.perf_counter()
+        rows = query_r43ples(session, sparql, endpoint, query_rewriting=query_rewriting)
+        times.append(time.perf_counter() - start)
+        counts.append(len(rows))
+    if any(count != counts[0] for count in counts[1:]):
+        msg = (
+            f"R43ples returned different {query_type.upper()} results "
+            "across replications"
+        )
+        raise RuntimeError(msg)
+    return {**summarize_times(times), "results": counts[0]}
 
 
 def summarize_times(times_s: list[float]) -> dict[str, float | list[float]]:
@@ -212,6 +250,7 @@ def compute_dm_versions(num_versions: int, dm_step: int) -> list[int]:
 
 
 def run_vm_benchmark(
+    corpus: corpora.Corpus,
     session: requests.Session,
     patterns: list[PatternRecord],
     pattern_type: str,
@@ -221,10 +260,10 @@ def run_vm_benchmark(
     num_replications: int,
     state: dict,
     state_file: Path,
-    timeout_s: int,
     *,
     skip: int = 0,
 ) -> None:
+    restore_r43ples(corpus)
     total = num_versions * len(patterns)
     with Progress(*PROGRESS_COLUMNS, console=console) as progress:
         task = progress.add_task(f"VM {pattern_type}", total=total, completed=skip)
@@ -235,27 +274,13 @@ def run_vm_benchmark(
                 if item_idx < skip:
                     item_idx += 1
                     continue
-                sparql = build_sparql(pattern, revision)
-                query_r43ples(
+                measurement = measure_query(
                     session,
-                    sparql,
+                    build_vm_sparql(pattern, revision),
                     endpoint,
-                    timeout_s,
+                    num_replications,
+                    query_type="vm",
                 )
-                times = []
-                counts = []
-                for _ in range(num_replications):
-                    elapsed, count = timed_query(
-                        session,
-                        sparql,
-                        endpoint,
-                        timeout_s,
-                    )
-                    times.append(elapsed)
-                    counts.append(count)
-                if any(count != counts[0] for count in counts[1:]):
-                    msg = "R43ples returned different VM results across replications"
-                    raise RuntimeError(msg)
                 append_detail(
                     state,
                     "vm",
@@ -263,8 +288,7 @@ def run_vm_benchmark(
                         "pattern_type": pattern_type,
                         "pattern_index": pattern_index,
                         "version": version - 1,
-                        **summarize_times(times),
-                        "results": counts[0],
+                        **measurement,
                     },
                     state_file,
                 )
@@ -274,6 +298,7 @@ def run_vm_benchmark(
 
 
 def run_dm_benchmark(
+    corpus: corpora.Corpus,
     session: requests.Session,
     patterns: list[PatternRecord],
     pattern_type: str,
@@ -284,7 +309,6 @@ def run_dm_benchmark(
     num_replications: int,
     state: dict,
     state_file: Path,
-    timeout_s: int,
     *,
     skip: int = 0,
 ) -> None:
@@ -293,6 +317,7 @@ def run_dm_benchmark(
     total = len(diff_versions) * len(patterns)
     with Progress(*PROGRESS_COLUMNS, console=console) as progress:
         task = progress.add_task(f"DM {pattern_type}", total=total, completed=skip)
+        restored_for = None
         item_idx = 0
         for target_version in diff_versions:
             rev_n = revision_map[target_version]
@@ -300,43 +325,16 @@ def run_dm_benchmark(
                 if item_idx < skip:
                     item_idx += 1
                     continue
-                sparql_v0 = build_sparql(pattern, rev_1)
-                sparql_vn = build_sparql(pattern, rev_n)
-                query_r43ples(
+                if restored_for != target_version:
+                    restore_r43ples(corpus)
+                    restored_for = target_version
+                measurement = measure_query(
                     session,
-                    sparql_v0,
+                    build_dm_sparql(pattern, rev_1, rev_n),
                     endpoint,
-                    timeout_s,
+                    num_replications,
+                    query_type="dm",
                 )
-                query_r43ples(
-                    session,
-                    sparql_vn,
-                    endpoint,
-                    timeout_s,
-                )
-                times = []
-                counts = []
-                for _ in range(num_replications):
-                    start = time.perf_counter()
-                    results_v0 = query_r43ples(
-                        session,
-                        sparql_v0,
-                        endpoint,
-                        timeout_s,
-                    )
-                    results_vn = query_r43ples(
-                        session,
-                        sparql_vn,
-                        endpoint,
-                        timeout_s,
-                    )
-                    elapsed = time.perf_counter() - start
-                    count = len(results_v0.symmetric_difference(results_vn))
-                    times.append(elapsed)
-                    counts.append(count)
-                if any(count != counts[0] for count in counts[1:]):
-                    msg = "R43ples returned different DM results across replications"
-                    raise RuntimeError(msg)
                 append_detail(
                     state,
                     "dm",
@@ -345,8 +343,7 @@ def run_dm_benchmark(
                         "pattern_index": pattern_index,
                         "version_start": 0,
                         "version_end": target_version - 1,
-                        **summarize_times(times),
-                        "results": counts[0],
+                        **measurement,
                     },
                     state_file,
                 )
@@ -355,40 +352,16 @@ def run_dm_benchmark(
     save_state(state, state_file)
 
 
-def query_all_versions(
-    session: requests.Session,
-    pattern: tuple[str, str, str],
-    num_versions: int,
-    endpoint: str,
-    revision_map: dict[int, int],
-    timeout_s: int,
-) -> int:
-    total = 0
-    for version in range(1, num_versions + 1):
-        revision = revision_map[version]
-        sparql = build_sparql(pattern, revision)
-        total += len(
-            query_r43ples(
-                session,
-                sparql,
-                endpoint,
-                timeout_s,
-            )
-        )
-    return total
-
-
 def run_vq_benchmark(
+    corpus: corpora.Corpus,
     session: requests.Session,
     patterns: list[PatternRecord],
     pattern_type: str,
-    num_versions: int,
     endpoint: str,
     revision_map: dict[int, int],
     num_replications: int,
     state: dict,
     state_file: Path,
-    timeout_s: int,
     *,
     skip: int = 0,
 ) -> None:
@@ -399,40 +372,21 @@ def run_vq_benchmark(
         for position, (pattern_index, pattern) in enumerate(patterns):
             if position < skip:
                 continue
-            query_all_versions(
+            restore_r43ples(corpus)
+            measurement = measure_query(
                 session,
-                pattern,
-                num_versions,
+                build_vq_sparql(pattern, revision_map),
                 endpoint,
-                revision_map,
-                timeout_s,
+                num_replications,
+                query_type="vq",
             )
-            times = []
-            counts = []
-            for _ in range(num_replications):
-                start = time.perf_counter()
-                run_total = query_all_versions(
-                    session,
-                    pattern,
-                    num_versions,
-                    endpoint,
-                    revision_map,
-                    timeout_s,
-                )
-                elapsed = time.perf_counter() - start
-                counts.append(run_total)
-                times.append(elapsed)
-            if any(count != counts[0] for count in counts[1:]):
-                msg = "R43ples returned different VQ results across replications"
-                raise RuntimeError(msg)
             append_detail(
                 state,
                 "vq",
                 {
                     "pattern_type": pattern_type,
                     "pattern_index": pattern_index,
-                    **summarize_times(times),
-                    "results": counts[0],
+                    **measurement,
                 },
                 state_file,
             )
@@ -561,13 +515,10 @@ def main():
     )
     parser.add_argument("--only", choices=["vm", "dm", "vq"], nargs="+")
     parser.add_argument("--replications", type=int, default=DEFAULT_REPLICATIONS)
-    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     if args.replications < 1:
         parser.error("--replications must be at least 1")
-    if args.timeout < 1:
-        parser.error("--timeout must be at least 1")
 
     corpus = corpora.get(args.corpus)
     num_versions = corpus.num_versions
@@ -579,13 +530,18 @@ def main():
         manifest,
         args.replications,
         measurement="time",
-        sparql_request_timeout_s=args.timeout,
+        sparql_request_timeout_s=None,
     )
     protocol["system"] = "r43ples"
     protocol["engine_image_id"] = docker_image_id(SYSTEM_IMAGES["r43ples"])
-    protocol["query_rewriting"] = True
-    protocol["dm_execution"] = "symmetric difference of endpoint result sets"
-    protocol["vq_execution"] = "one materialization request per revision"
+    protocol["query_rewriting"] = QUERY_REWRITING
+    protocol["dm_execution"] = "one query over both revisions"
+    protocol["vq_execution"] = "one query over every revision"
+    protocol["store_restored_before"] = {
+        "vm": "each query set",
+        "dm": "each target version",
+        "vq": "each pattern",
+    }
     protocol["reported_version_indexing"] = "zero-based"
     ingestion_stats_file = DATA_DIR / f"r43ples_ingestion_stats_{args.corpus}.json"
     with ingestion_stats_file.open(encoding="utf-8") as file:
@@ -636,7 +592,6 @@ def main():
     )
     console.print(f"  Endpoint: {endpoint}")
     console.print(f"  Replications: {args.replications} (one warmup per case)")
-    console.print(f"  Timeout: {args.timeout}s")
     console.print(f"  Manifest: {protocol['manifest_hash']}")
     console.print(f"  Run file: {run_file}")
     console.print(
@@ -665,6 +620,7 @@ def main():
             else:
                 console.rule(f"[bold]VM ({pattern_type})")
                 run_vm_benchmark(
+                    corpus,
                     session,
                     patterns,
                     pattern_type,
@@ -674,7 +630,6 @@ def main():
                     args.replications,
                     state,
                     run_file,
-                    args.timeout,
                     skip=completed,
                 )
 
@@ -690,6 +645,7 @@ def main():
             else:
                 console.rule(f"[bold]DM ({pattern_type})")
                 run_dm_benchmark(
+                    corpus,
                     session,
                     patterns,
                     pattern_type,
@@ -700,7 +656,6 @@ def main():
                     args.replications,
                     state,
                     run_file,
-                    args.timeout,
                     skip=completed,
                 )
 
@@ -715,16 +670,15 @@ def main():
             else:
                 console.rule(f"[bold]VQ ({pattern_type})")
                 run_vq_benchmark(
+                    corpus,
                     session,
                     patterns,
                     pattern_type,
-                    num_versions,
                     endpoint,
                     revision_map,
                     args.replications,
                     state,
                     run_file,
-                    args.timeout,
                     skip=completed,
                 )
 

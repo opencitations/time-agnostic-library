@@ -145,8 +145,7 @@ def wait_for_r43ples() -> None:
     raise TimeoutError(msg)
 
 
-def start_r43ples(corpus: corpora.Corpus) -> None:
-    volume = f"r43ples-data-{corpus.name}"
+def start_r43ples(corpus: corpora.Corpus, volume: str) -> None:
     subprocess.run(
         [
             "docker",
@@ -169,11 +168,42 @@ def start_r43ples(corpus: corpora.Corpus) -> None:
     wait_for_r43ples()
 
 
-def build_r43ples(corpus: corpora.Corpus) -> float:
+def restore_r43ples(corpus: corpora.Corpus) -> None:
+    """Restart R43ples on a fresh copy of the ingested store.
+
+    R43ples never frees the space of the revisions it rebuilds, and queries over
+    several revisions leave their temporary graphs behind.
+    """
+    container = f"r43ples-bear-{corpus.name}"
+    working_volume = f"r43ples-work-{corpus.name}"
+    subprocess.run(["docker", "stop", container], check=True)
+    subprocess.run(["docker", "rm", container], check=True)
+    subprocess.run(["docker", "volume", "rm", "--force", working_volume], check=True)
     subprocess.run(
-        ["docker", "volume", "create", f"r43ples-data-{corpus.name}"], check=True
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "cp",
+            "-v",
+            f"r43ples-data-{corpus.name}:/ingested:ro",
+            "-v",
+            f"{working_volume}:/working",
+            SYSTEM_IMAGES["r43ples"],
+            "-a",
+            "/ingested/.",
+            "/working/",
+        ],
+        check=True,
     )
-    start_r43ples(corpus)
+    start_r43ples(corpus, working_volume)
+
+
+def build_r43ples(corpus: corpora.Corpus) -> float:
+    volume = f"r43ples-data-{corpus.name}"
+    subprocess.run(["docker", "volume", "create", volume], check=True)
+    start_r43ples(corpus, volume)
     start = time.perf_counter()
     subprocess.run(
         [

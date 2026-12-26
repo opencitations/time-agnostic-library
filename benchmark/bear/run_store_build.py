@@ -285,7 +285,7 @@ def measure_build(system: str, corpus: corpora.Corpus, output: Path) -> dict:
     if record["status"] == "complete":
         if system == "r43ples":
             subprocess.run(["docker", "rm", f"r43ples-bear-{corpus.name}"], check=True)
-            start_r43ples(corpus)
+            start_r43ples(corpus, f"r43ples-data-{corpus.name}")
         elif system == "tal-qlever":
             start_server(
                 corpus, store_directory(system, corpus), f"qlever-{corpus.name}"
