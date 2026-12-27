@@ -89,14 +89,14 @@ If you use the Time Agnostic Library, please cite both the preprint and the soft
 ```
 
 <!-- software-citation-action:start -->
-To cite the latest version of this software (8.1.1), use this BibTeX entry:
+To cite the latest version of this software (8.2.0), use this BibTeX entry:
 
 ```bibtex
-@software{Time-Agnostic-Library-8.1.1,
+@software{Time-Agnostic-Library-8.2.0,
 author = {Massari, Arcangelo},
 title = {Time Agnostic Library},
-url = {https://archive.softwareheritage.org/swh:1:snp:6c32e883cdbd4ecbd4daa57eb7ddc1928caacdfe;origin=https://github.com/opencitations/time-agnostic-library},
-version = {8.1.1},
+url = {https://archive.softwareheritage.org/swh:1:snp:d2a080cbc2e69573b0d28db095c12735ca3c64d2;origin=https://github.com/opencitations/time-agnostic-library},
+version = {8.2.0},
 year = {2026}
 }
 ```
