@@ -1,3 +1,10 @@
+# [8.2.0](https://github.com/opencitations/time-agnostic-library/compare/8.1.1...8.2.0) (2026-12-27)
+
+### Features
+
+* **converter:** convert a change-based history one changeset at a time ([b6a39c1](https://github.com/opencitations/time-agnostic-library/commit/b6a39c1fdb3b6803066af9c3d15d09cc2a54c122))
+* **query:** support FILTER and joins across entities [release] ([ab8b310](https://github.com/opencitations/time-agnostic-library/commit/ab8b3106e03f0657e2fce9a2aef13334bf6fe377))
+
 ## [8.1.1](https://github.com/opencitations/time-agnostic-library/compare/8.1.0...8.1.1) (2026-12-18)
 
 ### Bug Fixes
