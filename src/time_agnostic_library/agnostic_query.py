@@ -8,17 +8,23 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import cached_property
 from itertools import pairwise, product
 from pathlib import Path
 from typing import NoReturn, cast
 
-from rdflib import Literal, URIRef
+from rdflib import RDF, XSD, BNode, Literal, URIRef, Variable
 from rdflib.paths import InvPath
 from rdflib.paths import Path as PropertyPath
-from rdflib.plugins.sparql.parserutils import CompValue
+from rdflib.plugins.sparql.algebra import traverse
+from rdflib.plugins.sparql.evalutils import _ebv
+from rdflib.plugins.sparql.operators import RelationalExpression, numeric
+from rdflib.plugins.sparql.parserutils import CompValue, Expr
 from rdflib.plugins.sparql.processor import prepareQuery
+from rdflib.plugins.sparql.sparql import FrozenBindings, QueryContext, SPARQLError
+from rdflib.term import Identifier
 
 from time_agnostic_library.agnostic_entity import (
     AgnosticEntity,
@@ -43,11 +49,9 @@ _PARALLEL_THRESHOLD = os.cpu_count() or 1
 # and drops the rest silently, leaving entities out of the reconstruction.
 _FUSEKI_TEXT_SEARCH_LIMIT = 10_000_000
 
-# Algebra nodes the pattern collection below knows how to walk. Anything else
-# would be flattened into a conjunction of its operands, silently returning
-# wrong results, so it is rejected instead.
+# Algebra nodes the reconstruction and the evaluation know how to walk.
 _SUPPORTED_ALGEBRA_NODES = frozenset(
-    {"SelectQuery", "Project", "Distinct", "Join", "LeftJoin", "BGP"}
+    {"SelectQuery", "Project", "Distinct", "Filter", "Join", "LeftJoin", "BGP"}
 )
 
 # rdflib maps BIND, the expressions of a SELECT clause and every form of
@@ -55,7 +59,6 @@ _SUPPORTED_ALGEBRA_NODES = frozenset(
 # the label has to hold for all of them.
 _SPARQL_CONSTRUCT_NAMES = {
     "Union": "UNION",
-    "Filter": "FILTER",
     "Minus": "MINUS",
     "Graph": "GRAPH",
     "OrderBy": "ORDER BY",
@@ -65,8 +68,8 @@ _SPARQL_CONSTRUCT_NAMES = {
 }
 
 _COVERAGE_NOTE = (
-    "Time agnostic queries cover SELECT queries made of basic graph patterns "
-    "and OPTIONAL clauses."
+    "Time agnostic queries cover SELECT queries made of basic graph patterns, "
+    "FILTER conditions, and OPTIONAL clauses."
 )
 
 
@@ -81,13 +84,13 @@ def _reject_unsupported(node_name: str) -> None:
     _reject(_SPARQL_CONSTRUCT_NAMES.get(node_name, node_name))
 
 
-def _contains_algebra_node(node: CompValue, name: str) -> bool:
-    if node.name == name:
-        return True
-    return any(
-        _contains_algebra_node(value, name)
-        for value in node.values()
-        if isinstance(value, CompValue)
+def _contains_algebra_node(node: object, *names: str) -> bool:
+    if isinstance(node, CompValue):
+        return node.name in names or any(
+            _contains_algebra_node(value, *names) for value in node.values()
+        )
+    return isinstance(node, list) and any(
+        _contains_algebra_node(item, *names) for item in node
     )
 
 
@@ -100,6 +103,14 @@ def _is_unsupported_path(term: object) -> bool:
     return isinstance(term, PropertyPath)
 
 
+def _pattern_term(term: Identifier) -> str:
+    if isinstance(term, BNode):
+        # In a query a blank node is a variable that cannot be selected. Its label
+        # may hold characters that a variable name does not allow.
+        return f"?bnode_{term.encode().hex()}"
+    return term.n3()
+
+
 def _n3_triples(node: CompValue) -> list[tuple[str, ...]]:
     triples = []
     for triple in node["triples"]:
@@ -109,16 +120,119 @@ def _n3_triples(node: CompValue) -> list[tuple[str, ...]]:
         if isinstance(predicate, InvPath):
             # Read the pattern in its direct orientation, so that every step
             # downstream works on a plain triple.
-            subject, predicate, obj = obj, predicate.arg, subject
-        triples.append((subject.n3(), predicate.n3(), obj.n3()))
+            subject, predicate, obj = obj, cast("URIRef", predicate.arg), subject
+        triples.append(tuple(_pattern_term(el) for el in (subject, predicate, obj)))
     return triples
 
 
-def _reject_filter_in_optional(node: CompValue) -> None:
-    # rdflib keeps the condition of a FILTER inside an OPTIONAL in the expr slot
-    # of the left join, where TrueFilter stands for no condition at all.
-    if node["expr"].name != "TrueFilter":
-        _reject("a FILTER inside an OPTIONAL")
+def _n3_to_term(n3: str) -> Identifier:
+    binding = _n3_to_binding(n3)
+    if binding["type"] == "uri":
+        return URIRef(binding["value"])
+    if binding["type"] == "bnode":
+        return BNode(binding["value"])
+    return Literal(
+        binding["value"],
+        lang=binding["xml:lang"] if "xml:lang" in binding else None,
+        datatype=binding["datatype"] if "datatype" in binding else None,
+        normalize=False,
+    )
+
+
+def _expression_variables(expression: object) -> set[str]:
+    if isinstance(expression, Variable):
+        return {expression.n3()}
+    if isinstance(expression, CompValue):
+        operands = list(expression.values())
+    elif isinstance(expression, list):
+        operands = expression
+    else:
+        return set()
+    return {name for operand in operands for name in _expression_variables(operand)}
+
+
+def _ordering_type(term: object) -> URIRef:
+    if not isinstance(term, Literal) or term.language or term.ill_typed:
+        msg = f"{term!r} has no order"
+        raise SPARQLError(msg)
+    try:
+        numeric(term)
+    except SPARQLError:
+        return term.datatype or XSD.string
+    return XSD.decimal
+
+
+def _is_one_of(term: Identifier, options: list[Identifier]) -> bool:
+    error = None
+    for option in options:
+        try:
+            if term.eq(option):
+                return True
+        except TypeError as exception:
+            error = exception
+    if error is not None:
+        raise SPARQLError(*error.args)
+    return False
+
+
+def _compare(expression: Expr, context: FrozenBindings) -> Literal:
+    left, operator, right = expression.expr, expression.op, expression.other
+    # rdflib looks up IN by term, which tells 1 from 1.0, and sorts literals of
+    # different types by datatype, which in a FILTER is an error instead.
+    if operator in {"IN", "NOT IN"}:
+        options = [] if right == RDF.nil else right
+        return Literal(_is_one_of(left, options) == (operator == "IN"))
+    if operator in {"<", "<=", ">", ">="} and _ordering_type(left) != _ordering_type(
+        right
+    ):
+        msg = "Literals of different types have no order"
+        raise SPARQLError(msg)
+    return RelationalExpression(expression, context)
+
+
+def _with_strict_comparisons(node: object) -> Expr | None:
+    if isinstance(node, CompValue) and node.name == "RelationalExpression":
+        return Expr(node.name, _compare, **node)
+    return None
+
+
+def _compile_condition(expression) -> Callable[[dict[str, str]], bool]:
+    if _contains_algebra_node(expression, "Builtin_EXISTS", "Builtin_NOTEXISTS"):
+        _reject("EXISTS")
+    names = sorted(_expression_variables(expression))
+    expression = traverse(expression, visitPost=_with_strict_comparisons)
+    context = QueryContext(initBindings={})
+    # Most solutions recur unchanged from one version to the next.
+    outcomes: dict[tuple[str | None, ...], bool] = {}
+
+    def holds(binding: dict[str, str]) -> bool:
+        key = tuple(binding[name] if name in binding else None for name in names)
+        if key not in outcomes:
+            terms = {
+                Variable(name[1:]): _n3_to_term(n3)
+                for name, n3 in zip(names, key, strict=True)
+                if n3 is not None
+            }
+            outcomes[key] = _ebv(expression, FrozenBindings(context, terms))
+        return outcomes[key]
+
+    return holds
+
+
+def _compile_algebra(node: CompValue) -> list[list[tuple[str, ...]]]:
+    """Prepare the algebra for the evaluation and return its basic graph patterns."""
+    if "triples" in node:
+        node["patterns"] = _n3_triples(node)
+        return [node["patterns"]]
+    _reject_unsupported(node.name)
+    if "expr" in node:
+        node["condition"] = _compile_condition(node["expr"])
+    return [
+        patterns
+        for operand in ("p", "p1", "p2")
+        if operand in node
+        for patterns in _compile_algebra(node[operand])
+    ]
 
 
 _IO_EXECUTOR = ThreadPoolExecutor(max_workers=2)
@@ -176,11 +290,6 @@ def _normalize_constant(term_n3: str) -> str | None:
     if language is None:
         return term_n3
     return f'"{match["lexical"]}"@{language.lower()}'
-
-
-def _pattern_constants(triple: tuple) -> set[str]:
-    constants = (_normalize_constant(el) for el in triple[:3])
-    return {constant for constant in constants if constant is not None}
 
 
 def _pattern_search_terms(triple: tuple) -> set[str]:
@@ -419,6 +528,43 @@ def _index_quads_by_subject(
     return by_subject
 
 
+class _QuadIndex:
+    def __init__(self, quads: Collection[tuple[str, ...]]):
+        self._quads = quads
+        self._by_term: dict[tuple[int, str], list[tuple[str, ...]]] = {}
+        for quad in quads:
+            for slot in enumerate(quad[:3]):
+                self._by_term.setdefault(slot, []).append(quad)
+
+    def candidates(self, slots: list[tuple[int, str]]) -> Iterable[tuple[str, ...]]:
+        """Return the quads of the most selective among (position, term) slots."""
+        if not slots:
+            return self._quads
+        return min(
+            (self._by_term[slot] if slot in self._by_term else [] for slot in slots),
+            key=len,
+        )
+
+
+def _compatible(left: dict[str, str], right: dict[str, str]) -> bool:
+    return all(
+        variable not in left or left[variable] == term
+        for variable, term in right.items()
+    )
+
+
+def _covers(searched: tuple, triple: tuple) -> bool:
+    # The entities of a pattern include those of any narrower one, unless a
+    # repeated variable restricts it further than its constants do.
+    variables = [term for term in searched if term.startswith("?")]
+    return len(variables) == len(set(variables)) and all(
+        slot is None or slot == other
+        for slot, other in zip(
+            _expected_quad_slots(searched), _expected_quad_slots(triple), strict=True
+        )
+    )
+
+
 def _merge_entity_bindings(
     entity_bindings: dict[str, dict[str, list[dict]]],
 ) -> dict[str, list[dict]]:
@@ -558,7 +704,6 @@ class AgnosticQuery:
         else:
             self.on_time = None
         self.reconstructed_entities: set[str] = set()
-        self.vars_to_explicit_by_time: dict = {}
         self.relevant_entities_graphs: dict[str, dict[str, set]] = {}
         self.relevant_graphs: dict[str, set[tuple[str, ...]]] = {}
         self._rebuild_relevant_graphs()
@@ -740,146 +885,103 @@ class AgnosticQuery:
             raise ValueError(msg)
 
     def _process_query(self) -> list[tuple[str, ...]]:
-        # Parse the SPARQL string into an algebra tree via rdflib, then walk
-        # the tree to extract triple patterns as N3 strings, separating
-        # mandatory patterns from OPTIONAL groups.
         algebra = prepareQuery(self.query).algebra
         if algebra.name != "SelectQuery":
             msg = "Only SELECT queries are allowed."
             raise ValueError(msg)
-        mandatory: list[tuple[str, ...]] = []
-        self._optional_groups: list[list[tuple[str, ...]]] = []
-        self._collect_patterns(algebra, mandatory)
-        all_triples = list(mandatory)
-        for group in self._optional_groups:
-            all_triples.extend(group)
-        # Reject triples made of only variables (e.g. ?s ?p ?o): they would
-        # match every entity in the dataset, making the query too expensive.
-        triples_without_hook = [
-            t for t in all_triples if all(el.startswith("?") for el in t)
-        ]
-        if triples_without_hook:
-            msg = (
-                "Could not perform a generic time agnostic query. "
-                "Please, specify at least one URI or Literal within the query."
-            )
-            raise ValueError(msg)
+        self._algebra = algebra
+        self._basic_graph_patterns = _compile_algebra(algebra)
         self._select_vars = [str(v) for v in algebra["PV"]]
         self._distinct = _contains_algebra_node(algebra, "Distinct")
-        self._mandatory_triples = mandatory
-        return all_triples
-
-    def _collect_patterns(
-        self, node: CompValue, mandatory: list[tuple[str, ...]]
-    ) -> None:
-        name = node.name
-        if name == "LeftJoin":
-            # OPTIONAL = left join: p1 (left, mandatory) must match, p2 (right,
-            # optional) extends the binding if possible, otherwise it's ignored
-            _reject_filter_in_optional(node)
-            self._collect_patterns(node["p1"], mandatory)
-            opt_group: list[tuple[str, ...]] = []
-            self._collect_triples_flat(node["p2"], opt_group)
-            if opt_group:
-                self._optional_groups.append(opt_group)
-        elif name == "Join":
-            # Both sides are mandatory (rdflib splits BGPs into Join nodes)
-            self._collect_patterns(node["p1"], mandatory)
-            self._collect_patterns(node["p2"], mandatory)
-        elif "triples" in node:
-            # BGP leaf node: convert rdflib terms to N3 strings
-            mandatory.extend(_n3_triples(node))
-        else:
-            _reject_unsupported(name)
-            for v in node.values():
-                if isinstance(v, CompValue):
-                    self._collect_patterns(v, mandatory)
-
-    def _collect_triples_flat(
-        self, node: CompValue, triples: list[tuple[str, ...]]
-    ) -> None:
-        name = node.name
-        if name == "LeftJoin":
-            # A nested OPTIONAL: its patterns join the group being flattened.
-            _reject_filter_in_optional(node)
-            self._collect_triples_flat(node["p1"], triples)
-            self._collect_triples_flat(node["p2"], triples)
-            return
-        if "triples" in node:
-            triples.extend(_n3_triples(node))
-            return
-        _reject_unsupported(name)
-        for v in node.values():
-            if isinstance(v, CompValue):
-                self._collect_triples_flat(v, triples)
+        return [
+            triple for patterns in self._basic_graph_patterns for triple in patterns
+        ]
 
     def _rebuild_relevant_graphs(self) -> None:
-        triples_checked = set()
-        all_isolated = True
         self.triples = self._process_query()
-        for triple in self.triples:
-            if self._is_isolated(triple) and self._is_a_new_triple(
-                triple, triples_checked
-            ):
-                present_entities = self._get_present_entities(triple)
-                self._rebuild_relevant_entity(triple[0])
-                self._find_entities_in_update_queries(triple, present_entities)
-            else:
-                all_isolated = False
-                self._rebuild_relevant_entity(triple[0])
-            triples_checked.add(triple)
+        self._rebuild_aligned_graphs()
+
+    def _rebuild_aligned_graphs(self) -> None:
+        self._searched_triples: set[tuple[str, ...]] = set()
+        self._reconstruct_operand(self._algebra, {})
         self._align_snapshots()
-        if not all_isolated:
-            self._solve_variables()
 
-    def _is_isolated(self, triple: tuple) -> bool:
-        if triple[0].startswith("<") and triple[0].endswith(">"):
-            return False
-        variables = [el for el in triple if el.startswith("?")]
-        for variable in variables:
-            other_triples = {t for t in self.triples if t != triple}
-            if self._there_is_transitive_closure(variable, other_triples):
-                return False
-        return True
+    def _reconstruct_operand(
+        self, node: CompValue, known: dict[str, set[str]]
+    ) -> dict[str, set[str]]:
+        """Reconstruct the entities that the solutions of an operand can involve.
 
-    def _there_is_transitive_closure(self, variable: str, triples: set[tuple]) -> bool:
-        there_is_transitive_closure = False
-        for triple in triples:
-            if variable in triple and triple.index(variable) == _OBJECT_POS:
-                if triple[0].startswith("<") and triple[0].endswith(">"):
-                    return True
-                if triple[0].startswith("?"):
-                    other_triples = {t for t in triples if t != triple}
-                    there_is_transitive_closure = self._there_is_transitive_closure(
-                        triple[0], other_triples
-                    )
-        return there_is_transitive_closure
+        ``known`` maps the terms bound outside the operand to the entities they can
+        denote. The same map is returned for the terms that every solution of the
+        operand binds, hence without the variables that only an OPTIONAL binds.
+        """
+        if "patterns" in node:
+            return self._reconstruct_basic_graph_pattern(node["patterns"], known)
+        if node.name == "Join":
+            left = self._reconstruct_operand(node["p1"], known)
+            right = self._reconstruct_operand(node["p2"], {**known, **left})
+            return {**left, **right}
+        if node.name == "LeftJoin":
+            left = self._reconstruct_operand(node["p1"], known)
+            self._reconstruct_operand(node["p2"], left)
+            return left
+        return self._reconstruct_operand(node["p"], known)
 
-    def _rebuild_relevant_entity(self, entity_n3: str) -> None:
-        if entity_n3.startswith("<") and entity_n3.endswith(">"):
-            entity_uris = self._expand_entities_with_merges({entity_n3[1:-1]})
-            for entity_uri in entity_uris:
-                if entity_uri not in self.reconstructed_entities:
-                    self.reconstructed_entities.add(entity_uri)
-                    result = self._reconstruct_entity_state(entity_uri)
-                    if result is not None:
-                        self._merge_entity_result(entity_uri, result)
+    def _reconstruct_basic_graph_pattern(
+        self, patterns: list[tuple[str, ...]], known: dict[str, set[str]]
+    ) -> dict[str, set[str]]:
+        entities = dict(known)
+        for subject, _, _ in patterns:
+            if subject.startswith("<"):
+                entities[subject] = {subject[1:-1]}
+                self._reconstruct_entities(entities[subject])
+        subject_variables = {
+            triple[0] for triple in self.triples if triple[0].startswith("?")
+        }
+        # One link is enough for each variable: its values must satisfy every
+        # pattern of the group, and following all links would walk cycles.
+        while links := [
+            triple
+            for triple in patterns
+            if triple[0] in entities
+            and triple[2] in subject_variables
+            and triple[2] not in entities
+        ]:
+            subject, predicate, linked = links[0]
+            entities[linked] = self._linked_entities(entities[subject], predicate)
+            self._reconstruct_entities(entities[linked])
+        for triple in patterns:
+            if triple[0] not in entities and self._is_a_new_triple(
+                triple, self._searched_triples
+            ):
+                self._find_entities_in_update_queries(
+                    triple, self._get_present_entities(triple)
+                )
+                self._searched_triples.add(triple)
+        terms = {term for triple in patterns for term in triple}
+        return {term: uris for term, uris in entities.items() if term in terms}
 
-    def _reconstruct_entity_state(self, entity_uri: str) -> dict | None:
-        agnostic_entity = AgnosticEntity(
-            entity_uri,
-            config=self.config,
-            include_related_objects=False,
-            include_merged_entities=False,
-            include_reverse_relations=False,
+    def _linked_entities(self, subjects: set[str], predicate: str) -> set[str]:
+        return {
+            quad[2][1:-1]
+            for entity_uri in self._expand_entities_with_merges(subjects)
+            if entity_uri in self.relevant_entities_graphs
+            for quads in self.relevant_entities_graphs[entity_uri].values()
+            for quad in quads
+            if quad[2].startswith("<")
+            and (predicate.startswith("?") or quad[1] == predicate)
+        }
+
+    def _reconstruct_entities(self, entity_uris: set[str]) -> None:
+        pending = self._expand_entities_with_merges(entity_uris).difference(
+            self.reconstructed_entities
         )
-        if self.on_time:
-            entity_graphs, _, _ = agnostic_entity.get_state_at_time(
-                time=self.on_time, include_prov_metadata=False
-            )
-            return entity_graphs
-        entity_history = agnostic_entity.get_history(include_prov_metadata=False)
-        return entity_history[0]
+        args_list = [(entity_uri, self.config, self.on_time) for entity_uri in pending]
+        for entity_uri, entity_graphs in _run_in_parallel(
+            _reconstruct_entity_worker, args_list
+        ):
+            self.reconstructed_entities.add(entity_uri)
+            self._merge_entity_result(entity_uri, entity_graphs)
 
     def _merge_entity_result(self, entity_uri: str, entity_graphs: dict) -> None:
         if self.on_time:
@@ -898,7 +1000,7 @@ class AgnosticQuery:
         return entities
 
     def _get_present_entities_exact(self, triple: tuple) -> set[str]:
-        variables = [el for el in triple if el.startswith("?")]
+        variables = dict.fromkeys(el for el in triple if el.startswith("?"))
         if self.config["dataset"]["is_quadstore"]:
             query = (
                 f"SELECT {' '.join(variables)} WHERE "
@@ -920,11 +1022,7 @@ class AgnosticQuery:
         }
 
     def _is_a_new_triple(self, triple: tuple, triples_checked: set) -> bool:
-        constants = _pattern_constants(triple)
-        for triple_checked in triples_checked:
-            if not constants.difference(_pattern_constants(triple_checked)):
-                return False
-        return True
+        return not any(_covers(checked, triple) for checked in triples_checked)
 
     def _get_query_to_update_queries(self, triple: tuple) -> str:
         if self._use_qlever_index():
@@ -938,8 +1036,8 @@ class AgnosticQuery:
                     {associations}
                 }}
             """
-        if self.fuseki_full_text_search:
-            phrases = _fuseki_search_phrases(triple)
+        phrases = _fuseki_search_phrases(triple)
+        if self.fuseki_full_text_search and phrases:
             query_obj = '\\" AND \\"'.join(
                 _escape_search_term(phrase, '"') for phrase in phrases
             )
@@ -1098,21 +1196,8 @@ class AgnosticQuery:
     ):
         if present_entities is None:
             present_entities = set()
-        relevant_entities_found = present_entities
-        self._find_entity_uris_in_update_queries(triple, relevant_entities_found)
-        if relevant_entities_found:
-            relevant_entities_found = self._expand_entities_with_merges(
-                relevant_entities_found
-            )
-            args_list = [
-                (entity_uri, self.config, self.on_time)
-                for entity_uri in relevant_entities_found
-            ]
-            for result in _run_in_parallel(_reconstruct_entity_worker, args_list):
-                if result is not None:
-                    entity, entity_graphs = result
-                    self.reconstructed_entities.add(entity)
-                    self._merge_entity_result(entity, entity_graphs)
+        self._find_entity_uris_in_update_queries(triple, present_entities)
+        self._reconstruct_entities(present_entities)
 
     def _term_matches(self, expected: str, actual: str, index: int) -> bool:
         if expected == actual:
@@ -1128,72 +1213,6 @@ class AgnosticQuery:
             return False
         return actual[1:-1] in self._entity_aliases(expected[1:-1])
 
-    def _solve_variables(self) -> None:
-        self.vars_to_explicit_by_time = {}
-        self._get_vars_to_explicit_by_time()
-        while self._there_are_variables():
-            solved_variables = self._explicit_solvable_variables()
-            self._align_snapshots()
-            if not solved_variables:
-                return
-            self._update_vars_to_explicit(solved_variables)
-            self._get_vars_to_explicit_by_time()
-
-    def _there_are_variables(self) -> bool:
-        for triples in self.vars_to_explicit_by_time.values():
-            for triple in triples:
-                if any(el.startswith("?") for el in triple):
-                    return True
-        return False
-
-    def _explicit_solvable_variables(self) -> dict:
-        explicit_triples: dict[str, dict[str, set]] = {}
-        for se, triples in self.vars_to_explicit_by_time.items():
-            for triple in triples:
-                variables = [el for el in triple if el.startswith("?")]
-                if len(variables) == 1:
-                    variable = variables[0]
-                    variable_index = triple.index(variable)
-                    if variable_index == _OBJECT_POS:
-                        subject_terms = {triple[0]}
-                        if triple[0].startswith("<") and triple[0].endswith(">"):
-                            subject_terms = {
-                                f"<{uri}>"
-                                for uri in self._entity_aliases(triple[0][1:-1])
-                            }
-                        quads_by_subject = self._relevant_graphs_by_subject[se]
-                        query_results = [
-                            (triple[0], triple[1], q[2])
-                            for subject in subject_terms
-                            if subject in quads_by_subject
-                            for q in quads_by_subject[subject]
-                            if q[1] == triple[1]
-                        ]
-                        for row in query_results:
-                            explicit_triples.setdefault(se, {})
-                            explicit_triples[se].setdefault(variable, set())
-                            explicit_triples[se][variable].add(row)
-                        discovered_entities = {
-                            row[2][1:-1]
-                            for row in query_results
-                            if row[2].startswith("<") and row[2].endswith(">")
-                        }
-                        discovered_entities = self._expand_entities_with_merges(
-                            discovered_entities
-                        ).difference(self.reconstructed_entities)
-                        args_list = [
-                            (entity_uri, self.config, self.on_time)
-                            for entity_uri in discovered_entities
-                        ]
-                        for result_data in _run_in_parallel(
-                            _reconstruct_entity_worker, args_list
-                        ):
-                            if result_data is not None:
-                                entity, entity_graphs = result_data
-                                self.reconstructed_entities.add(entity)
-                                self._merge_entity_result(entity, entity_graphs)
-        return explicit_triples
-
     def _align_snapshots(self) -> None:
         for snapshots in self.relevant_entities_graphs.values():
             for snapshot, quad_set in snapshots.items():
@@ -1201,7 +1220,7 @@ class AgnosticQuery:
                     self.relevant_graphs[snapshot].update(quad_set)
                 else:
                     self.relevant_graphs[snapshot] = set(quad_set)
-        self._relevant_graphs_by_subject = {
+        relevant_graphs_by_subject = {
             timestamp: _index_quads_by_subject(quad_set)
             for timestamp, quad_set in self.relevant_graphs.items()
         }
@@ -1214,8 +1233,8 @@ class AgnosticQuery:
         for index in range(1, len(ordered_data)):
             previous_se = ordered_data[index - 1][0]
             se = ordered_data[index][0]
-            previous_by_subject = self._relevant_graphs_by_subject[previous_se]
-            current_by_subject = self._relevant_graphs_by_subject[se]
+            previous_by_subject = relevant_graphs_by_subject[previous_se]
+            current_by_subject = relevant_graphs_by_subject[se]
             for subject_n3, subject_quads in previous_by_subject.items():
                 subject_uri = (
                     subject_n3[1:-1] if subject_n3.startswith("<") else subject_n3
@@ -1227,64 +1246,6 @@ class AgnosticQuery:
                 ):
                     self.relevant_graphs[se].update(subject_quads)
                     current_by_subject[subject_n3] = set(subject_quads)
-
-    def _update_vars_to_explicit(self, solved_variables: dict):
-        vars_to_explicit_by_time: dict = {}
-        for se, triples in self.vars_to_explicit_by_time.items():
-            vars_to_explicit_by_time.setdefault(se, set())
-            new_triples = set()
-            for triple in triples:
-                if se in solved_variables:
-                    for solved_var, solved_triples in solved_variables[se].items():
-                        if solved_var in triple:
-                            for solved_triple in solved_triples:
-                                new_triple = None
-                                if (
-                                    solved_triple[0] != triple[0]
-                                    and solved_triple[1] == triple[1]
-                                ):
-                                    continue
-                                if (
-                                    solved_triple[0] == triple[0]
-                                    and solved_triple[1] == triple[1]
-                                ):
-                                    new_triple = solved_triple
-                                else:
-                                    new_triple = (
-                                        solved_triple[2],
-                                        triple[1],
-                                        triple[2],
-                                    )
-                                new_triples.add(new_triple)
-                        elif not any(el.startswith("?") for el in triple) or not any(
-                            var for var in solved_variables[se] if var in triple
-                        ):
-                            new_triples.add(triple)
-            vars_to_explicit_by_time[se] = new_triples
-        self.vars_to_explicit_by_time = vars_to_explicit_by_time
-
-    def _get_vars_to_explicit_by_time(self) -> None:
-        relevant_triples = None
-        for se in self.relevant_graphs:
-            if se not in self.vars_to_explicit_by_time:
-                if relevant_triples is None:
-                    relevant_triples = set()
-                    for triple in self.triples:
-                        if any(
-                            el
-                            for el in triple
-                            if el.startswith("?")
-                            and not self._is_a_dead_end(el, triple)
-                        ) and not self._is_isolated(triple):
-                            relevant_triples.add(triple)
-                self.vars_to_explicit_by_time[se] = set(relevant_triples)
-
-    def _is_a_dead_end(self, el: str, triple: tuple) -> bool:
-        return (
-            el.startswith("?")
-            and triple.index(el) == _OBJECT_POS
-            and not any(t for t in self.triples if el in t if t.index(el) == 0)
-        )
 
 
 class VersionQuery(AgnosticQuery):
@@ -1326,24 +1287,53 @@ class VersionQuery(AgnosticQuery):
 
     def _rebuild_relevant_graphs(self) -> None:
         self.triples = self._process_query()
-        if self.on_time is not None:
-            if (
-                len(self.triples) == 1
-                and self._is_isolated(self.triples[0])
-                and not self.merge_aware
-            ):
+        if self._is_answered_by_single_entities():
+            if self.on_time is None:
+                self._rebuild_streaming()
+                return
+            if len(self.triples) == 1 and not self.merge_aware:
                 self._rebuild_vm_batch(self.on_time)
                 return
-            super()._rebuild_relevant_graphs()
-            return
-        if not all(self._is_isolated(t) for t in self.triples):
-            super()._rebuild_relevant_graphs()
+        self._rebuild_aligned_graphs()
+        if self.on_time is None:
             self._streaming_results = {
                 str(convert_to_datetime(ts, stringify=True)): self._extract_bindings(g)
                 for ts, g in self.relevant_graphs.items()
             }
-            return
-        self._rebuild_streaming()
+
+    def _is_answered_by_single_entities(self) -> bool:
+        # When the same variable is the subject of every pattern, all the triples
+        # behind a solution belong to one entity.
+        subjects = {triple[0] for triple in self.triples}
+        return (
+            len(subjects) == 1
+            and subjects.pop().startswith("?")
+            and all(self._basic_graph_patterns)
+        )
+
+    @cached_property
+    def _is_plain_pattern(self) -> bool:
+        """Whether the query only selects every variable of one triple pattern."""
+        variables = [term for term in self.triples[0] if term.startswith("?")]
+        return (
+            len(self.triples) == 1
+            and not self.merge_aware
+            and self._algebra["p"]["p"].name == "BGP"
+            and sorted(variables) == sorted(f"?{var}" for var in self._select_vars)
+        )
+
+    def _evaluate_entity(self, quads: Collection[tuple[str, ...]]) -> list[dict]:
+        if self._is_plain_pattern:
+            return _match_single_pattern(self.triples[0], quads)
+        return self._evaluate(self._algebra, _QuadIndex(quads))
+
+    def _merge_entity_solutions(
+        self, entity_solutions: dict[str, dict[str, list[dict]]]
+    ) -> dict[str, list[dict]]:
+        merged = _merge_entity_bindings(entity_solutions)
+        if self._is_plain_pattern:
+            return merged
+        return {ts: self._project(solutions) for ts, solutions in merged.items()}
 
     def _discover_entities_parallel(self, triple: tuple) -> set[str]:
         fut_present = _IO_EXECUTOR.submit(self._get_present_entities, triple)
@@ -1394,71 +1384,94 @@ class VersionQuery(AgnosticQuery):
                 triple,
             ):
                 result_time = point_time if point_time is not None else ts
-                per_ts[result_time] = _match_single_pattern(triple, quad_set)
+                per_ts[result_time] = self._evaluate_entity(quad_set)
             entity_bindings[entity_str] = per_ts
-        self._streaming_results = _merge_entity_bindings(entity_bindings)
+        self._streaming_results = self._merge_entity_solutions(entity_bindings)
 
     def _extract_bindings(self, quads: set[tuple[str, ...]]) -> list[dict]:
-        # Match the SPARQL query patterns against the quad set.
-        # Phase 1: mandatory triples. Start with an empty binding and for each
-        # pattern keep only the quads that are compatible with what was already
-        # matched.
-        bindings: list[dict[str, str]] = [{}]
-        for pattern in self._mandatory_triples:
-            new_bindings: list[dict[str, str]] = []
-            for binding in bindings:
-                for quad in quads:
-                    new_binding = self._try_match(pattern, quad, binding)
-                    if new_binding is not None:
-                        new_bindings.append(new_binding)
-            bindings = new_bindings
-        # Phase 2: OPTIONAL groups. Try to extend each binding, but if nothing
-        # matches, keep the binding as-is (no data is lost).
-        for opt_group in self._optional_groups:
-            bindings = self._left_join(bindings, opt_group, quads)
-        # Phase 3: project to SELECT variables and deduplicate.
-        seen: set[frozenset] = set()
-        result: list[dict] = []
-        for b in bindings:
-            projected_n3: dict[str, str] = {}
-            for var in self._select_vars:
-                key = "?" + var
-                if key in b:
-                    projected_n3[var] = b[key]
-            frozen = frozenset(projected_n3.items())
-            if not self._distinct or frozen not in seen:
-                seen.add(frozen)
-                result.append(
-                    {var: _n3_to_binding(val) for var, val in projected_n3.items()}
-                )
-        return result
+        return self._project(self._evaluate(self._algebra, _QuadIndex(quads)))
 
-    def _left_join(
+    def _project(self, solutions: list[dict[str, str]]) -> list[dict]:
+        projected = [
+            {
+                var: solution[f"?{var}"]
+                for var in self._select_vars
+                if f"?{var}" in solution
+            }
+            for solution in solutions
+        ]
+        if self._distinct:
+            projected = {
+                frozenset(solution.items()): solution for solution in projected
+            }.values()
+        return [
+            {var: _n3_to_binding(n3) for var, n3 in solution.items()}
+            for solution in projected
+        ]
+
+    def _evaluate(self, node: CompValue, index: _QuadIndex) -> list[dict[str, str]]:
+        if "patterns" in node:
+            return self._match_patterns(node["patterns"], index, {})
+        if node.name == "Join":
+            extend = self._solution_extender(node["p2"], index)
+            return [
+                joined
+                for solution in self._evaluate(node["p1"], index)
+                for joined in extend(solution)
+            ]
+        if node.name == "LeftJoin":
+            extend = self._solution_extender(node["p2"], index)
+            solutions = []
+            for solution in self._evaluate(node["p1"], index):
+                extended = [s for s in extend(solution) if node["condition"](s)]
+                solutions.extend(extended or [solution])
+            return solutions
+        solutions = self._evaluate(node["p"], index)
+        if node.name == "Filter":
+            return [s for s in solutions if node["condition"](s)]
+        return solutions
+
+    def _solution_extender(
+        self, node: CompValue, index: _QuadIndex
+    ) -> Callable[[dict[str, str]], list[dict[str, str]]]:
+        if "patterns" in node:
+            return lambda solution: self._match_patterns(
+                node["patterns"], index, solution
+            )
+        # Any other operand is evaluated on its own, because the variables bound
+        # outside it are not visible to its FILTER and OPTIONAL clauses.
+        others = self._evaluate(node, index)
+        return lambda solution: [
+            {**solution, **other} for other in others if _compatible(solution, other)
+        ]
+
+    def _match_patterns(
         self,
-        bindings: list[dict],
-        opt_triples: list[tuple],
-        quads: set[tuple[str, ...]],
-    ) -> list[dict]:
-        # For each binding, try to add values from the optional patterns.
-        # If a quad matches, the binding grows with new variables.
-        # If nothing matches, the binding is kept unchanged.
-        result: list[dict] = []
-        for binding in bindings:
-            extended: list[dict] = [dict(binding)]
-            for pattern in opt_triples:
-                new_extended: list[dict] = []
-                for b in extended:
-                    matched = False
-                    for quad in quads:
-                        new_b = self._try_match(pattern, quad, b)
-                        if new_b is not None:
-                            new_extended.append(new_b)
-                            matched = True
-                    if not matched:
-                        new_extended.append(b)
-                extended = new_extended
-            result.extend(extended)
-        return result
+        patterns: list[tuple[str, ...]],
+        index: _QuadIndex,
+        solution: dict[str, str],
+    ) -> list[dict[str, str]]:
+        solutions = [solution]
+        for pattern in patterns:
+            solutions = [
+                extended
+                for partial in solutions
+                for quad in index.candidates(self._known_slots(pattern, partial))
+                if (extended := self._try_match(pattern, quad, partial)) is not None
+            ]
+        return solutions
+
+    def _known_slots(
+        self, pattern: tuple[str, ...], solution: dict[str, str]
+    ) -> list[tuple[int, str]]:
+        slots = []
+        for position, term in enumerate(pattern):
+            if term in solution:
+                slots.append((position, solution[term]))
+            # A constant that follows merges matches more than its own IRI.
+            elif not term.startswith("?") and (not self.merge_aware or position == 1):
+                slots.append((position, term))
+        return slots
 
     def _try_match(self, pattern: tuple, quad: tuple, binding: dict) -> dict | None:
         # Check if a triple pattern (s, p, o) matches a quad.
@@ -1481,11 +1494,7 @@ class VersionQuery(AgnosticQuery):
     def _rebuild_streaming(self) -> None:
         triples_checked = set()
         all_entity_strs: set[str] = set()
-        use_fast_path = (
-            len(self.triples) == 1
-            and self._is_isolated(self.triples[0])
-            and not self.merge_aware
-        )
+        use_fast_path = len(self.triples) == 1 and not self.merge_aware
         for triple in self.triples:
             if self._is_a_new_triple(triple, triples_checked):
                 present_entities = self._get_present_entities(triple)
@@ -1530,7 +1539,7 @@ class VersionQuery(AgnosticQuery):
                     dataset_data[entity_str],
                     quad_filter=quad_filter,
                 ):
-                    per_ts[ts] = _match_single_pattern(triple, quad_set)
+                    per_ts[ts] = self._evaluate_entity(quad_set)
                 entity_bindings[entity_str] = per_ts
         else:
             entity_bindings = {}
@@ -1544,9 +1553,9 @@ class VersionQuery(AgnosticQuery):
                 )
                 per_ts = {}
                 for ts, quad_set in ae.iter_versions():
-                    per_ts[ts] = self._extract_bindings(quad_set)
+                    per_ts[ts] = self._evaluate_entity(quad_set)
                 entity_bindings[entity_str] = per_ts
-        self._streaming_results = _merge_entity_bindings(entity_bindings)
+        self._streaming_results = self._merge_entity_solutions(entity_bindings)
 
     def run_agnostic_query(
         self,

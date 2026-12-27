@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path, PurePath
 
 from rdflib import Dataset
+from rdflib.query import Result
 from rdflib.term import Literal, URIRef
 from sparqlite import SPARQLClient
 
@@ -107,6 +108,13 @@ def _load_file(file_path: str) -> Dataset:
         dataset = _parse_file(file_path)
         _file_cache[file_path] = (stat.st_mtime_ns, stat.st_size, dataset)
         return dataset
+
+
+def _query_file(file_path: str, query: str) -> Result:
+    dataset = _load_file(file_path)
+    # rdflib's SPARQL parser is not thread-safe.
+    with _file_lock:
+        return dataset.query(query)
 
 
 def _escape_n3(v: str) -> str:
@@ -245,7 +253,7 @@ class Sparql:
 
     def _get_results_from_files(self, output: dict) -> dict:
         for file_path in self.storer["file_paths"]:
-            query_results = _load_file(file_path).query(self.query)
+            query_results = _query_file(file_path, self.query)
             vars_list = [str(var) for var in query_results.vars or []]
             output["head"]["vars"] = vars_list
             for result in query_results:
@@ -297,7 +305,7 @@ class Sparql:
 
     def run_ask_query(self) -> bool:
         for file_path in self.storer["file_paths"]:
-            if _load_file(file_path).query(self.query).askAnswer:
+            if _query_file(file_path, self.query).askAnswer:
                 return True
         for url in self.storer["triplestore_urls"]:
             if self._client(url).ask(self.query):

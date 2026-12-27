@@ -9,7 +9,9 @@ description: Run SPARQL SELECT queries on specific or all versions of the datase
 
 Structured queries run SPARQL SELECT queries against specific versions or all versions of the dataset.
 
-The graph pattern can contain basic graph patterns and OPTIONAL clauses. DISTINCT and the inverse of one predicate are supported. Other SPARQL constructs raise an error.
+The graph pattern can contain basic graph patterns of any size, `FILTER` conditions, and `OPTIONAL` clauses, which can be nested. `DISTINCT` and the inverse of one predicate are supported. Other SPARQL constructs, including `EXISTS` and `NOT EXISTS` inside a `FILTER`, raise an error.
+
+A `FILTER` selects solutions after the past states have been rebuilt, so it does not reduce the number of entities to rebuild. That number depends on the triple patterns: the more constants they contain, the faster the query. `?s ?p ?o` alone rebuilds every entity in the dataset.
 
 ## Single-version structured query
 

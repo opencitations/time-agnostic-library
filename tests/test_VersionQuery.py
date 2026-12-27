@@ -154,15 +154,15 @@ class TestVersionQuery:
             }
         """
         vq = VersionQuery(query, config_dict=CONFIG)
-        vq._process_query()
-        assert vq._mandatory_triples == [
-            (
-                "<https://github.com/arcangelo7/time_agnostic/ar/2>",
-                "<http://purl.org/spar/pro/isHeldBy>",
-                "?o",
-            )
+        assert vq._basic_graph_patterns == [
+            [
+                (
+                    "<https://github.com/arcangelo7/time_agnostic/ar/2>",
+                    "<http://purl.org/spar/pro/isHeldBy>",
+                    "?o",
+                )
+            ]
         ]
-        assert vq._optional_groups == []
 
     def test__collect_patterns_with_optional(self):
         query = """
@@ -176,22 +176,21 @@ class TestVersionQuery:
             }
         """
         vq = VersionQuery(query, config_dict=CONFIG)
-        vq._process_query()
-        assert vq._mandatory_triples == [
-            (
-                "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                "<http://purl.org/spar/pro/isHeldBy>",
-                "?o",
-            )
-        ]
-        assert vq._optional_groups == [
+        assert vq._basic_graph_patterns == [
+            [
+                (
+                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
+                    "<http://purl.org/spar/pro/isHeldBy>",
+                    "?o",
+                )
+            ],
             [
                 (
                     "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
                     "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
                     "<http://purl.org/spar/pro/RoleInTime>",
                 )
-            ]
+            ],
         ]
 
     def test__collect_patterns_multiple_optionals(self):
@@ -210,32 +209,23 @@ class TestVersionQuery:
             }
         """
         vq = VersionQuery(query, config_dict=CONFIG)
-        vq._process_query()
-        assert vq._mandatory_triples == [
-            (
-                "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                "<http://purl.org/spar/pro/isHeldBy>",
-                "?o",
-            ),
-            ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-        ]
-        assert vq._optional_groups == [
-            [
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
-                    "<http://purl.org/spar/pro/RoleInTime>",
-                )
-            ],
-            [
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                )
-            ],
-        ]
+        role = (
+            "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
+            "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
+            "<http://purl.org/spar/pro/RoleInTime>",
+        )
+        holder = (
+            "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
+            "<http://purl.org/spar/pro/isHeldBy>",
+            "?o",
+        )
+        identifier = ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id")
+        value = (
+            "?id",
+            "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralValue>",
+            "?value",
+        )
+        assert vq._basic_graph_patterns == [[holder], [role], [identifier], [value]]
 
     def test__process_query(self):
         query = """
@@ -261,12 +251,12 @@ class TestVersionQuery:
                 "<http://purl.org/spar/pro/isHeldBy>",
                 "?o",
             ),
-            ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
             (
                 "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
                 "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
                 "<http://purl.org/spar/pro/RoleInTime>",
             ),
+            ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
             (
                 "?id",
                 "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralValue"
@@ -275,8 +265,7 @@ class TestVersionQuery:
             ),
         ]
         assert output == expected_output
-        assert vq._mandatory_triples == [expected_output[0], expected_output[1]]
-        assert vq._optional_groups == [[expected_output[2]], [expected_output[3]]]
+        assert vq._basic_graph_patterns == [[triple] for triple in expected_output]
 
     def test__process_query_value_error(self):
         query = """
@@ -715,7 +704,7 @@ class TestVersionQuery:
             == expected_output
         )
 
-    def test___rebuild_relevant_entity(self):
+    def test__reconstruct_entities(self):
         query = """
             prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
             prefix datacite: <http://purl.org/spar/datacite/>
@@ -777,11 +766,11 @@ class TestVersionQuery:
                 }
             }
         )
-        entity = "<https://github.com/arcangelo7/time_agnostic/ra/15519>"
+        entity = "https://github.com/arcangelo7/time_agnostic/ra/15519"
         agnostic_query.reconstructed_entities = {
             "https://github.com/arcangelo7/time_agnostic/ar/15519"
         }
-        agnostic_query._rebuild_relevant_entity(entity)
+        agnostic_query._reconstruct_entities({entity})
         expected_relevant_entities_graphs = {
             "https://github.com/arcangelo7/time_agnostic/ar/15519": {
                 "2021-05-31T18:19:47+00:00": [
@@ -851,7 +840,7 @@ class TestVersionQuery:
             _to_dict_of_nt_sorted_lists(agnostic_query.relevant_entities_graphs),
         ) == (expected_reconstructed_entities, expected_relevant_entities_graphs)
 
-    def test__solve_variables(self):
+    def test_linked_entities_are_reconstructed(self):
         query = """
             PREFIX literal: <http://www.essepuntato.it/2010/06/literalreification/>
             PREFIX datacite: <http://purl.org/spar/datacite/>
@@ -865,54 +854,6 @@ class TestVersionQuery:
             }
         """
         agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.reconstructed_entities = {
-            "https://github.com/arcangelo7/time_agnostic/ar/15519"
-        }
-        agnostic_query.relevant_entities_graphs = _to_dict_of_quad_sets(
-            {
-                "https://github.com/arcangelo7/time_agnostic/ar/15519": {
-                    "2021-06-01T18:46:41+00:00": [
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/isHeldBy> "
-                        "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/withRole> "
-                        "<http://purl.org/spar/pro/author>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
-                        "<http://purl.org/spar/pro/RoleInTime>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<https://w3id.org/oc/ontology/hasNext> "
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                    ],
-                    "2021-05-07T09:59:15+00:00": [
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/isHeldBy> "
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/withRole> "
-                        "<http://purl.org/spar/pro/author>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<https://w3id.org/oc/ontology/hasNext> "
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                    ],
-                    "2021-05-31T18:19:47+00:00": [
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/isHeldBy> "
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://purl.org/spar/pro/withRole> "
-                        "<http://purl.org/spar/pro/author>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
-                        "<http://purl.org/spar/pro/RoleInTime>",
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                        "<https://w3id.org/oc/ontology/hasNext> "
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                    ],
-                }
-            }
-        )
         expected_relevant_entities_graphs = {
             "https://github.com/arcangelo7/time_agnostic/ar/15519": {
                 "2021-06-01T18:46:41+00:00": [
@@ -1048,17 +989,12 @@ class TestVersionQuery:
             "https://github.com/arcangelo7/time_agnostic/ra/4",
             "https://github.com/arcangelo7/time_agnostic/id/14",
         }
-        agnostic_query._solve_variables()
-        assert (
-            _to_dict_of_nt_sorted_lists(agnostic_query.relevant_entities_graphs)
-            == expected_relevant_entities_graphs
-        )
         assert (
             agnostic_query.reconstructed_entities,
             _to_dict_of_nt_sorted_lists(agnostic_query.relevant_entities_graphs),
         ) == (expected_reconstructed_entities, expected_relevant_entities_graphs)
 
-    def test__solve_variables_dead_end(self):
+    def test_links_from_an_unknown_entity_lead_nowhere(self):
         query = """
             PREFIX literal: <http://www.essepuntato.it/2010/06/literalreification/>
             PREFIX datacite: <http://purl.org/spar/datacite/>
@@ -1072,609 +1008,14 @@ class TestVersionQuery:
             }
         """
         agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.reconstructed_entities = {
-            "https://github.com/arcangelo7/time_agnostic/ar/15519999"
-        }
-        agnostic_query.relevant_entities_graphs = {}
         expected_reconstructed_entities = {
             "https://github.com/arcangelo7/time_agnostic/ar/15519999"
         }
         expected_relevant_entities_graphs = {}
-        agnostic_query._solve_variables()
         assert (
             agnostic_query.reconstructed_entities,
             agnostic_query.relevant_entities_graphs,
         ) == (expected_reconstructed_entities, expected_relevant_entities_graphs)
-
-    def test__get_vars_to_explicit_by_time(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.vars_to_explicit_by_time = {}
-        agnostic_query.relevant_graphs = _to_dict_of_quad_sets(
-            {
-                "2021-06-01T18:46:41+00:00": [
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/isHeldBy> "
-                    "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/withRole> "
-                    "<http://purl.org/spar/pro/author>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
-                    "<http://purl.org/spar/pro/RoleInTime>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<https://w3id.org/oc/ontology/hasNext> "
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                ],
-                "2021-05-07T09:59:15+00:00": [
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/isHeldBy> "
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/withRole> "
-                    "<http://purl.org/spar/pro/author>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<https://w3id.org/oc/ontology/hasNext> "
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                ],
-                "2021-05-31T18:19:47+00:00": [
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/isHeldBy> "
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://purl.org/spar/pro/withRole> "
-                    "<http://purl.org/spar/pro/author>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
-                    "<http://purl.org/spar/pro/RoleInTime>",
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519> "
-                    "<https://w3id.org/oc/ontology/hasNext> "
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15520>",
-                ],
-            }
-        )
-        agnostic_query._get_vars_to_explicit_by_time()
-        expected_output = {
-            "2021-06-01T18:46:41+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-07T09:59:15+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-31T18:19:47+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-        }
-        assert agnostic_query.vars_to_explicit_by_time == expected_output
-
-    def test__there_are_variables_true(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.vars_to_explicit_by_time = {
-            "2021-06-01T18:46:41+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-07T09:59:15+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-31T18:19:47+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-        }
-        output = agnostic_query._there_are_variables()
-        assert output is True
-
-    def test__there_are_variables_false(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        output = agnostic_query._there_are_variables()
-        assert output is False
-
-    def test__there_is_transitive_closure_false(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-                ?a pro:isHeldBy <https://github.com/arcangelo7/time_agnostic/ra/4>.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        variable = "?a"
-        triple = (
-            "?a",
-            "<http://purl.org/spar/pro/isHeldBy>",
-            "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-        )
-        other_triples = {t for t in agnostic_query.triples if t != triple}
-        output = agnostic_query._there_is_transitive_closure(variable, other_triples)
-        assert output is False
-
-    def test__there_is_transitive_closure_true(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        variable = "?id"
-        triple = (
-            "?id",
-            "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralValue>",
-            "?value",
-        )
-        other_triples = {t for t in agnostic_query.triples if t != triple}
-        output = agnostic_query._there_is_transitive_closure(variable, other_triples)
-        assert output is True
-
-    def test__is_isolated_true_s(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-                ?a pro:isHeldBy <https://github.com/arcangelo7/time_agnostic/ra/4>.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        triple = (
-            "?a",
-            "<http://purl.org/spar/pro/isHeldBy>",
-            "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-        )
-        output = agnostic_query._is_isolated(triple)
-        assert output is True
-
-    def test__is_isolated_true_s_o(self):
-        query = """
-            prefix cito: <http://purl.org/spar/cito/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            select distinct ?elt_1
-            where {
-                ?elt_1 datacite:hasIdentifier ?id_1;
-                        datacite:hasIdentifier ?id_2.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        triple = ("?elt_1", "<http://purl.org/spar/datacite/hasIdentifier>", "?id_1")
-        output = agnostic_query._is_isolated(triple)
-        assert output is True
-
-    def test__is_isolated_false(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        triple = (
-            "?id",
-            "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralValue>",
-            "?value",
-        )
-        output = agnostic_query._is_isolated(triple)
-        assert output is False
-
-    def test___is_a_dead_end(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        triple_1 = (
-            "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-            "<http://purl.org/spar/pro/isHeldBy>",
-            "?o",
-        )
-        is_a_dead_end_1 = agnostic_query._is_a_dead_end(
-            "<https://github.com/arcangelo7/time_agnostic/ar/15519>", triple_1
-        )
-        triple_2 = (
-            "?id",
-            "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralValue>",
-            "?value",
-        )
-        is_a_dead_end_2 = agnostic_query._is_a_dead_end("?value", triple_2)
-        is_a_dead_end = (is_a_dead_end_1, is_a_dead_end_2)
-        assert is_a_dead_end == (False, True)
-
-    def test__explicit_solvable_variables(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.vars_to_explicit_by_time = {
-            "2021-06-01T18:46:41+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-07T09:59:15+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-31T18:19:47+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-        }
-        output = agnostic_query._explicit_solvable_variables()
-        expected_output = {
-            "2021-05-07T09:59:15+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    )
-                }
-            },
-            "2021-05-31T18:19:47+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    )
-                }
-            },
-            "2021-06-01T18:46:41+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                    )
-                }
-            },
-        }
-        assert output == expected_output
-
-    def test__update_vars_to_explicit(self):
-        query = """
-            prefix literal: <http://www.essepuntato.it/2010/06/literalreification/>
-            prefix datacite: <http://purl.org/spar/datacite/>
-            prefix pro: <http://purl.org/spar/pro/>
-            PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-            PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-            SELECT DISTINCT ?o ?id ?value
-            WHERE {
-                <https://github.com/arcangelo7/time_agnostic/ar/15519> pro:isHeldBy ?o;
-                OPTIONAL {<https://github.com/arcangelo7/time_agnostic/ar/15519>
-                    rdf:type pro:RoleInTime.}
-                ?o datacite:hasIdentifier ?id.
-                ?id literal:hasLiteralValue ?value.
-            }
-        """
-        agnostic_query = VersionQuery(query, config_dict=CONFIG)
-        agnostic_query.vars_to_explicit_by_time = {
-            "2021-06-01T18:46:41+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-07T09:59:15+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-31T18:19:47+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "?o",
-                ),
-                ("?o", "<http://purl.org/spar/datacite/hasIdentifier>", "?id"),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-        }
-        solved_variables = {
-            "2021-05-07T09:59:15+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    )
-                }
-            },
-            "2021-05-31T18:19:47+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    )
-                }
-            },
-            "2021-06-01T18:46:41+00:00": {
-                "?o": {
-                    (
-                        "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                        "<http://purl.org/spar/pro/isHeldBy>",
-                        "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                    )
-                }
-            },
-        }
-        agnostic_query._update_vars_to_explicit(solved_variables)
-        expected_output = {
-            "2021-05-31T18:19:47+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                ),
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    "<http://purl.org/spar/datacite/hasIdentifier>",
-                    "?id",
-                ),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-05-07T09:59:15+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                ),
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ra/15519>",
-                    "<http://purl.org/spar/datacite/hasIdentifier>",
-                    "?id",
-                ),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-            "2021-06-01T18:46:41+00:00": {
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ar/15519>",
-                    "<http://purl.org/spar/pro/isHeldBy>",
-                    "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                ),
-                (
-                    "<https://github.com/arcangelo7/time_agnostic/ra/4>",
-                    "<http://purl.org/spar/datacite/hasIdentifier>",
-                    "?id",
-                ),
-                (
-                    "?id",
-                    "<http://www.essepuntato.it/2010/06/literalreification/hasLiteralVa"
-                    "lue>",
-                    "?value",
-                ),
-            },
-        }
-
-        assert agnostic_query.vars_to_explicit_by_time == expected_output
 
     def test__process_query_inverse_property(self):
         query = """

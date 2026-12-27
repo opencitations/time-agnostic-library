@@ -7,7 +7,7 @@ title: Delta queries
 description: Compare SPARQL solution mappings between versions
 ---
 
-Delta queries compare the bags of solution mappings that a SPARQL query returns at different times. They follow the same rules as `VersionQuery`, which supports basic graph patterns, OPTIONAL clauses, DISTINCT, and the inverse of one predicate.
+Delta queries compare the bags of solution mappings that a SPARQL query returns at different times. They follow the same rules as `VersionQuery`, which supports basic graph patterns, `FILTER` conditions, `OPTIONAL` clauses, `DISTINCT`, and the inverse of one predicate.
 
 ```python
 from time_agnostic_library.agnostic_query import DeltaQuery

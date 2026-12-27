@@ -12,8 +12,8 @@ from time_agnostic_library.agnostic_query import (
     _batch_query_dataset_triples,
     _batch_query_provenance_snapshots,
     _escape_search_term,
+    _expected_quad_slots,
     _match_single_pattern,
-    _pattern_constants,
     _pattern_search_terms,
     _reconstruct_at_time_as_sets,
     get_insert_query,
@@ -387,11 +387,6 @@ class TestAgnosticQueryEdgeCases:
         )
         assert result == []
 
-    def test_generic_triple_pattern_raises_error(self):
-        query = "SELECT ?s ?p ?o WHERE { ?s ?p ?o }"
-        with pytest.raises(ValueError, match="specify at least one URI"):
-            VersionQuery(query, config_dict=CONFIG)
-
     def test_match_single_pattern_subject_filter(self):
         quads = (
             ("<http://a>", "<http://p>", '"val"', "<http://g>"),
@@ -400,15 +395,6 @@ class TestAgnosticQueryEdgeCases:
         result = _match_single_pattern(("<http://a>", "<http://p>", "?o"), quads)
         assert len(result) == 1
         assert result[0]["o"]["value"] == "val"
-
-    def test_collect_triples_flat_with_nested_optional(self):
-        query = (
-            "SELECT ?s ?o ?v WHERE { ?s <http://ex.com/p> <http://ex.com/o> "
-            "OPTIONAL { ?s <http://ex.com/q> ?o "
-            "OPTIONAL { ?o <http://ex.com/r> ?v } } }"
-        )
-        vq = VersionQuery(query, config_dict=CONFIG)
-        assert vq.triples is not None
 
     def test_distinct_is_supported(self):
         query = "SELECT DISTINCT ?s WHERE { ?s <http://ex.com/p> <http://ex.com/o> }"
@@ -424,8 +410,14 @@ class TestAgnosticQueryEdgeCases:
                 "UNION",
             ),
             (
-                "SELECT ?s ?t WHERE { ?s <http://ex.com/p> ?t FILTER regex(?t, 'x') }",
-                "FILTER",
+                "SELECT ?s WHERE { ?s <http://ex.com/p> ?t "
+                "FILTER NOT EXISTS { ?s <http://ex.com/q> ?t } }",
+                "EXISTS",
+            ),
+            (
+                "SELECT ?s WHERE { ?s <http://ex.com/p> ?t "
+                "FILTER(?t > 3 || EXISTS { ?s <http://ex.com/q> ?t }) }",
+                "EXISTS",
             ),
             (
                 "SELECT ?s WHERE { ?s <http://ex.com/p> <http://ex.com/o> "
@@ -470,8 +462,8 @@ class TestAgnosticQueryEdgeCases:
             ),
             (
                 "SELECT ?s ?y WHERE { ?s <http://ex.com/p> <http://ex.com/o> "
-                "OPTIONAL { ?s <http://ex.com/q> ?y FILTER(?y > 3) } }",
-                "a FILTER inside an OPTIONAL",
+                "OPTIONAL { ?s <http://ex.com/q> ?y FILTER EXISTS { ?y ?p ?s } } }",
+                "EXISTS",
             ),
             (
                 "SELECT ?s ?b WHERE { ?s <http://ex.com/p> <http://ex.com/o> "
@@ -543,7 +535,7 @@ _LITERAL_QUERY = "SELECT ?s WHERE { ?s <http://ex.com/p> ?o }"
 class TestEntityDiscoverySearchTerms:
     def test_pattern_terms_normalize_language_tags(self):
         triple = ("?s", "<http://ex.com/p>", '"foo"@EN')
-        assert _pattern_constants(triple) == {"<http://ex.com/p>", '"foo"@en'}
+        assert _expected_quad_slots(triple) == (None, "<http://ex.com/p>", '"foo"@en')
         assert _pattern_search_terms(triple) == {"http://ex.com/p"}
 
     def test_escape_search_term(self):
@@ -703,6 +695,25 @@ class TestEntityDiscoverySearchTerms:
         checked = {("?s", "<http://ex.com/p>", '"foo"')}
         assert not vq._is_a_new_triple(("?s", "<http://ex.com/p>", '"foo"'), checked)
         assert vq._is_a_new_triple(("?s", "<http://ex.com/p>", '"bar"'), checked)
+
+    @patch("time_agnostic_library.agnostic_query.Sparql", new=MagicMock())
+    def test_a_searched_triple_covers_only_narrower_ones(self):
+        vq = VersionQuery(_LITERAL_QUERY, config_dict=CONFIG)
+        wide = ("?s", "<http://ex.com/p>", "?o")
+        narrow = ("?s", "<http://ex.com/p>", "<http://ex.com/o>")
+        loop = ("?s", "<http://ex.com/p>", "?s")
+        assert not vq._is_a_new_triple(narrow, {wide})
+        assert not vq._is_a_new_triple(loop, {wide})
+        assert vq._is_a_new_triple(wide, {narrow})
+        assert vq._is_a_new_triple(wide, {loop})
+
+    @patch("time_agnostic_library.agnostic_query.Sparql", new=MagicMock())
+    def test_fuseki_reads_every_update_without_a_term_to_search(self):
+        config_fts = CONFIG.copy()
+        config_fts["fuseki_full_text_search"] = "yes"
+        vq = VersionQuery(_LITERAL_QUERY, config_dict=config_fts)
+        query_to_identify = vq._get_query_to_update_queries(("?s", "?p", "?o"))
+        assert "text:query" not in query_to_identify
 
     @patch("time_agnostic_library.agnostic_query.Sparql", new=MagicMock())
     def test_fuseki_search_looks_up_the_whole_iri(self):
