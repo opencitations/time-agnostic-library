@@ -144,6 +144,7 @@ def query_r43ples(
 
 
 def measure_query(
+    corpus: corpora.Corpus,
     session: requests.Session,
     sparql: str,
     endpoint: str,
@@ -152,10 +153,16 @@ def measure_query(
     query_type: str,
 ) -> dict[str, float | int | list[float]]:
     query_rewriting = QUERY_REWRITING[query_type]
-    query_r43ples(session, sparql, endpoint, query_rewriting=query_rewriting)
+    # R43ples drops only the last temporary graph of a query. A VQ query leaves
+    # one behind for almost every version, which would slow down the next run.
+    needs_clean_store = query_type == "vq"
+    if not needs_clean_store:
+        query_r43ples(session, sparql, endpoint, query_rewriting=query_rewriting)
     times = []
     counts = []
     for _ in range(num_replications):
+        if needs_clean_store:
+            restore_r43ples(corpus)
         start = time.perf_counter()
         rows = query_r43ples(session, sparql, endpoint, query_rewriting=query_rewriting)
         times.append(time.perf_counter() - start)
@@ -275,6 +282,7 @@ def run_vm_benchmark(
                     item_idx += 1
                     continue
                 measurement = measure_query(
+                    corpus,
                     session,
                     build_vm_sparql(pattern, revision),
                     endpoint,
@@ -329,6 +337,7 @@ def run_dm_benchmark(
                     restore_r43ples(corpus)
                     restored_for = target_version
                 measurement = measure_query(
+                    corpus,
                     session,
                     build_dm_sparql(pattern, rev_1, rev_n),
                     endpoint,
@@ -372,8 +381,8 @@ def run_vq_benchmark(
         for position, (pattern_index, pattern) in enumerate(patterns):
             if position < skip:
                 continue
-            restore_r43ples(corpus)
             measurement = measure_query(
+                corpus,
                 session,
                 build_vq_sparql(pattern, revision_map),
                 endpoint,
@@ -537,10 +546,11 @@ def main():
     protocol["query_rewriting"] = QUERY_REWRITING
     protocol["dm_execution"] = "one query over both revisions"
     protocol["vq_execution"] = "one query over every revision"
+    protocol["warmup"] = "one untimed execution per case, except vq"
     protocol["store_restored_before"] = {
         "vm": "each query set",
         "dm": "each target version",
-        "vq": "each pattern",
+        "vq": "each timed run",
     }
     protocol["reported_version_indexing"] = "zero-based"
     ingestion_stats_file = DATA_DIR / f"r43ples_ingestion_stats_{args.corpus}.json"
@@ -591,7 +601,9 @@ def main():
         f"[bold]R43ples benchmark ({args.corpus}, {num_versions} versions)[/bold]"
     )
     console.print(f"  Endpoint: {endpoint}")
-    console.print(f"  Replications: {args.replications} (one warmup per case)")
+    console.print(
+        f"  Replications: {args.replications} (one warmup per case, except VQ)"
+    )
     console.print(f"  Manifest: {protocol['manifest_hash']}")
     console.print(f"  Run file: {run_file}")
     console.print(
