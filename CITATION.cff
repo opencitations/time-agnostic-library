@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: CC0-1.0
 
 cff-version: 1.2.0
-title: Time Agnostic Library
+title: Time-Agnostic Library
 message: If you use this software, please cite the preprint and the software.
 type: software
 authors:
