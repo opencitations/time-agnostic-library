@@ -112,7 +112,7 @@ def _latex_table(datasets: dict[str, dict], memory: dict[str, dict]) -> str:
         (
             "\\begin{table*}[!htb]",
             "\\centering",
-            "\\caption{Time Agnostic Library execution times under the common "
+            "\\caption{Time-Agnostic Library execution times under the common "
             "BEAR protocol.}",
             "\\label{tab:tal_results}",
             "\\begin{tabular}{llrrrrr}",
@@ -127,7 +127,7 @@ def _latex_table(datasets: dict[str, dict], memory: dict[str, dict]) -> str:
             "",
             "\\begin{table*}[!htb]",
             "\\centering",
-            "\\caption{Time Agnostic Library peak Python heap allocation.}",
+            "\\caption{Time-Agnostic Library peak Python heap allocation.}",
             "\\label{tab:memory}",
             "\\begin{tabular}{llrrrrr}",
             "\\toprule",

@@ -127,7 +127,7 @@ def setup_qlever(
 
 def main():  # pragma: no cover
     parser = argparse.ArgumentParser(
-        description="Build and serve a QLever index for Time Agnostic Library."
+        description="Build and serve a QLever index for Time-Agnostic Library."
     )
     parser.add_argument(
         "--dataset",
