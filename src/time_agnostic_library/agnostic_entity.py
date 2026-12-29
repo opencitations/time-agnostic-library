@@ -1206,8 +1206,7 @@ class AgnosticEntity:
                 SELECT ?s ?p ?o WHERE {{
                     ?s <{ProvEntity.iri_specialization_of}> <{self.res}>;
                        <{ProvEntity.iri_was_attributed_to}> ?_agent;
-                       <{ProvEntity.iri_generated_at_time}> ?_t;
-                       <{ProvEntity.iri_description}> ?_desc.
+                       <{ProvEntity.iri_generated_at_time}> ?_t.
                     ?s ?p ?o.
                     VALUES ?p {{
                         <{ProvEntity.iri_generated_at_time}>

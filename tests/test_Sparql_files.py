@@ -82,8 +82,9 @@ def test_unsupported_extension(tmp_path: Path):
         _names(path)
 
 
-def test_history_of_a_triple_dataset_in_files(tmp_path: Path):
-    entity = "https://example.org/br/1"
+def _config_with_two_snapshots(
+    tmp_path: Path, entity: str, *, last_description: str = ""
+) -> dict:
     data = tmp_path / "data.ttl"
     data.write_text(f'<{entity}> <http://purl.org/dc/terms/title> "Changed" .')
     provenance = tmp_path / "provenance.trig"
@@ -106,12 +107,22 @@ def test_history_of_a_triple_dataset_in_files(tmp_path: Path):
                 <{prov}wasDerivedFrom> <{entity}/prov/se/1> ;
                 <{prov}generatedAtTime> "2026-02-01T00:00:00+00:00"^^<{xsd}dateTime> ;
                 <{prov}wasAttributedTo> <https://orcid.org/0000-0002-8420-0696> ;
-                <http://purl.org/dc/terms/description> "Modified." ;
+                {last_description}
                 <https://w3id.org/oc/ontology/hasUpdateQuery> {json.dumps(update)} .
         }}
     """)
     config = _config([str(data)])
     config["provenance"]["file_paths"] = [str(provenance)]
+    return config
+
+
+def test_history_of_a_triple_dataset_in_files(tmp_path: Path):
+    entity = "https://example.org/br/1"
+    config = _config_with_two_snapshots(
+        tmp_path,
+        entity,
+        last_description='<http://purl.org/dc/terms/description> "Modified." ;',
+    )
 
     history, _ = AgnosticEntity(entity, config=config).get_history()
 
@@ -120,3 +131,21 @@ def test_history_of_a_triple_dataset_in_files(tmp_path: Path):
         "2026-01-01T00:00:00+00:00": {(f"<{entity}>", title, '"First"')},
         "2026-02-01T00:00:00+00:00": {(f"<{entity}>", title, '"Changed"')},
     }
+
+
+def test_history_metadata_includes_snapshots_without_description(tmp_path: Path):
+    entity = "https://example.org/br/1"
+    config = _config_with_two_snapshots(tmp_path, entity)
+
+    history, metadata = AgnosticEntity(entity, config=config).get_history(
+        include_prov_metadata=True
+    )
+
+    assert set(history[entity]) == {
+        "2026-01-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00",
+    }
+    assert {
+        snapshot: properties["description"]
+        for snapshot, properties in metadata[entity].items()
+    } == {f"{entity}/prov/se/1": "Created.", f"{entity}/prov/se/2": None}
