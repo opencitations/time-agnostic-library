@@ -28,8 +28,13 @@ from analyze_results import (
     validate_manifest,
     validate_result_counts,
 )
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.patches import Patch
+from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerPatch
+from matplotlib.lines import Line2D
+from matplotlib.patches import Circle, Patch
+from matplotlib.transforms import Transform
 from rich.console import Console
 
 console = Console()
@@ -82,15 +87,66 @@ CORPORA = {
     },
 }
 SYSTEMS = {
-    "TAL": "#0072B2",
+    "Time-Agnostic Library": "#0072B2",
     "OSTRICH": "#D55E00",
     "R43ples": "#009E73",
 }
 LEGEND_POSITIONS = {
-    "TAL": ("upper left", 42),
+    "Time-Agnostic Library": ("upper left", 42),
     "OSTRICH": ("lower left", 0.26),
     "R43ples": ("upper left", 9_000),
 }
+
+
+class CentredHatchHandler(HandlerPatch):
+    """Centre the dots and the diagonal lines of a hatch in its legend box.
+
+    Matplotlib aligns a hatch with the whole figure, so a box as small as a
+    legend key shows an arbitrary crop of it.
+    """
+
+    MARKS = 3
+    DOT_RADIUS = 0.6
+
+    def create_artists(
+        self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> list[Artist]:
+        (box,) = super().create_artists(
+            legend, orig_handle, xdescent, ydescent, width, height, fontsize, trans
+        )
+        hatch = orig_handle.properties()["hatch"]
+        if hatch not in ("..", "//"):
+            return [box]
+        box.set(hatch=None)
+        middle = height / 2
+        marks: list[Artist] = []
+        for index in range(self.MARKS):
+            x = (index + 0.5) * width / self.MARKS - xdescent
+            y = middle - ydescent
+            if hatch == "..":
+                marks.append(
+                    Circle((x, y), self.DOT_RADIUS, color="black", transform=trans)
+                )
+            else:
+                marks.append(
+                    Line2D(
+                        [x - middle, x + middle],
+                        [y - middle, y + middle],
+                        color="black",
+                        linewidth=plt.rcParams["hatch.linewidth"],
+                        solid_capstyle="butt",
+                        transform=trans,
+                    )
+                )
+        return [box, *marks]
 
 
 class Corpus:
@@ -180,7 +236,7 @@ def _plot_lines(ax: Axes, corpora: list[Corpus], query_type: str) -> None:
             )
             tal.pop(corpus.last_version, None)
             r43ples.pop(corpus.last_version, None)
-        _plot_line(ax, tal, "TAL", corpus)
+        _plot_line(ax, tal, "Time-Agnostic Library", corpus)
         _plot_line(ax, ostrich, "OSTRICH", corpus)
         if r43ples:
             _plot_line(ax, r43ples, "R43ples", corpus)
@@ -211,7 +267,7 @@ def plot_vm_combined(corpora: list[Corpus], plot_dir: Path) -> None:
     _format_log_axis(ax)
     ax.set_xlabel("Version (% of total)")
     ax.set_ylabel("Lookup time (ms)")
-    ax.set_title("VM: median across all triple patterns")
+    ax.set_title("SV: median across all triple patterns")
     _add_system_legends(ax)
     ax.grid(visible=True, alpha=0.3)
     fig.tight_layout()
@@ -224,7 +280,7 @@ def plot_dm_combined(corpora: list[Corpus], plot_dir: Path) -> None:
     _format_log_axis(ax)
     ax.set_xlabel("Delta target version (% of total)")
     ax.set_ylabel("Lookup time (ms)")
-    ax.set_title("DM: median across all triple patterns from V0")
+    ax.set_title("SD: median across all triple patterns from V0")
     _add_system_legends(ax)
     ax.grid(visible=True, alpha=0.3)
     fig.tight_layout()
@@ -271,13 +327,14 @@ def plot_vq_combined(corpora: list[Corpus], plot_dir: Path) -> None:
             )
             for corpus in corpora
         ],
+        handler_map={Patch: CentredHatchHandler()},
         fontsize=9,
     )
     ax.set_xticks(x)
     ax.set_xticklabels(groups)
     _format_log_axis(ax)
     ax.set_ylabel("Lookup time (ms)")
-    ax.set_title("VQ: median across all triple patterns")
+    ax.set_title("CV: median across all triple patterns")
     ax.grid(visible=True, alpha=0.3, axis="y")
     fig.tight_layout()
     _save_plot(fig, plot_dir, "vq_comparison")
