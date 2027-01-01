@@ -141,7 +141,6 @@ def run_sd_query(
     measured = _measure_query(fn, measurement)
     additions = measured.pop("additions")
     deletions = measured.pop("deletions")
-    measured.pop("changes")
     measured.pop("merges")
     measured.update(summarize_delta(additions, deletions, variables))
     return measured

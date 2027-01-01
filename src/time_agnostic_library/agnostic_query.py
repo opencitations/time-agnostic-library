@@ -32,7 +32,8 @@ from time_agnostic_library.agnostic_entity import (
     _iter_working_states,
     _materialize_versions,
     _parse_datetime,
-    _select_interval_snapshots,
+    _result_times,
+    _select_snapshots,
 )
 from time_agnostic_library.prov_entity import ProvEntity
 from time_agnostic_library.qlever import QLEVER_HAS_WORD, qlever_search_tokens
@@ -252,7 +253,7 @@ def _run_in_parallel(worker_fn, args_list):
             yield future.result()
 
 
-def _reconstruct_entity_worker(entity, config, on_time):
+def _reconstruct_entity_worker(entity, config, on_time, only_bounds):
     agnostic_entity = AgnosticEntity(
         entity,
         config=config,
@@ -261,9 +262,10 @@ def _reconstruct_entity_worker(entity, config, on_time):
         include_reverse_relations=False,
     )
     if on_time:
-        entity_graphs, _, _ = agnostic_entity.get_state_at_time(
-            time=on_time,
+        entity_graphs, _, _ = agnostic_entity._get_entity_state_at_time(  # noqa: SLF001
+            on_time,
             include_prov_metadata=False,
+            only_bounds=only_bounds,
         )
         return entity, entity_graphs
     entity_history = agnostic_entity.get_history(include_prov_metadata=False)
@@ -454,6 +456,8 @@ def _reconstruct_at_time_as_sets(
     dataset_quads: set[tuple],
     on_time: tuple[str | None, str | None],
     triple: tuple | None = None,
+    *,
+    only_bounds: bool = False,
 ) -> list[tuple[str, tuple]]:
     if not prov_snapshots:
         return []
@@ -463,8 +467,8 @@ def _reconstruct_at_time_as_sets(
     snapshot_bindings = [
         {"time": {"value": snapshot["time"]}} for snapshot in sorted_snaps
     ]
-    relevant, start_timestamp_alias = _select_interval_snapshots(
-        on_time, snapshot_bindings, time_index="time"
+    relevant, requested_times = _select_snapshots(
+        on_time, snapshot_bindings, time_index="time", only_bounds=only_bounds
     )
     if not relevant:
         return []
@@ -477,14 +481,9 @@ def _reconstruct_at_time_as_sets(
         sorted_versions, dataset_quads, relevant_times, quad_filter
     )
     return [
-        (
-            start_timestamp_alias[1]
-            if start_timestamp_alias is not None
-            and timestamp == start_timestamp_alias[0]
-            else timestamp,
-            quads,
-        )
+        (result_time, quads)
         for timestamp, quads in materialized
+        for result_time in _result_times(timestamp, requested_times)
     ]
 
 
@@ -605,63 +604,29 @@ def _bag_difference(left: list[dict], right: list[dict]) -> list[dict]:
     return difference
 
 
-def _states_at(
-    history: list[tuple[str, list[dict]]], timeline: list[str]
-) -> list[tuple[str, list[dict]]]:
-    history_position = 0
-    state: list[dict] = []
-    states = []
-    for timestamp in timeline:
-        requested = _parse_datetime(timestamp)
-        while (
-            history_position < len(history)
-            and _parse_datetime(history[history_position][0]) <= requested
-        ):
-            state = history[history_position][1]
-            history_position += 1
-        states.append((timestamp, state))
-    return states
-
-
-def _build_solution_delta(
-    results: dict[str, list[dict]],
+def _consecutive_deltas(
+    version_results: dict[str, list[dict]],
     on_time: tuple[str | None, str | None] | None,
-) -> dict[str, list | None]:
-    history = sorted(results.items(), key=lambda item: _parse_datetime(item[0]))
-    if not history:
-        return {"additions": [], "deletions": [], "changes": []}
-    start = on_time[0] if on_time and on_time[0] else history[0][0]
-    end = on_time[1] if on_time and on_time[1] else history[-1][0]
-    if _parse_datetime(start) > _parse_datetime(end):
-        message = "The start of the interval must not follow its end"
-        raise ValueError(message)
-    timeline = [start]
-    timeline.extend(
-        timestamp
-        for timestamp, _ in history
-        if _parse_datetime(start) < _parse_datetime(timestamp) < _parse_datetime(end)
-    )
-    if end != start:
-        timeline.append(end)
-    states = _states_at(history, timeline)
-    start_state = states[0][1]
-    end_state = states[-1][1]
-    changes = [
+) -> list[dict]:
+    if not version_results:
+        return []
+    results = dict(version_results)
+    start, end = on_time or (None, None)
+    if start is not None and start not in results:
+        results[start] = []
+    if end is not None and end not in results:
+        results[end] = results[max(results, key=_parse_datetime)]
+    return [
         {
             "start": previous_time,
             "end": current_time,
-            "additions": _bag_difference(current_state, previous_state),
-            "deletions": _bag_difference(previous_state, current_state),
+            "additions": _bag_difference(results[current_time], results[previous_time]),
+            "deletions": _bag_difference(results[previous_time], results[current_time]),
         }
-        for (previous_time, previous_state), (current_time, current_state) in pairwise(
-            states
+        for previous_time, current_time in pairwise(
+            sorted(results, key=_parse_datetime)
         )
     ]
-    return {
-        "additions": _bag_difference(end_state, start_state),
-        "deletions": _bag_difference(start_state, end_state),
-        "changes": changes,
-    }
 
 
 class AgnosticQuery:
@@ -670,6 +635,7 @@ class AgnosticQuery:
     virtuoso_full_text_search: bool
     qlever_full_text_search: bool
     graphdb_connector_name: str
+    _only_bounds = False
 
     def __init__(
         self,
@@ -976,7 +942,10 @@ class AgnosticQuery:
         pending = self._expand_entities_with_merges(entity_uris).difference(
             self.reconstructed_entities
         )
-        args_list = [(entity_uri, self.config, self.on_time) for entity_uri in pending]
+        args_list = [
+            (entity_uri, self.config, self.on_time, self._only_bounds)
+            for entity_uri in pending
+        ]
         for entity_uri, entity_graphs in _run_in_parallel(
             _reconstruct_entity_worker, args_list
         ):
@@ -1249,7 +1218,7 @@ class AgnosticQuery:
 
 
 class VersionQuery(AgnosticQuery):
-    """Time-travel queries, both on a single version and all versions of the dataset.
+    """Time-travel queries on a single version and all versions of the knowledge graph.
 
     :param query: The SPARQL query string.
     :type query: str
@@ -1382,6 +1351,7 @@ class VersionQuery(AgnosticQuery):
                 dataset_data[entity_str],
                 on_time,
                 triple,
+                only_bounds=self._only_bounds,
             ):
                 result_time = point_time if point_time is not None else ts
                 per_ts[result_time] = self._evaluate_entity(quad_set)
@@ -1587,20 +1557,29 @@ class VersionQuery(AgnosticQuery):
         return agnostic_result, provenance, other_provenance
 
 
-class DeltaQuery(AgnosticQuery):
-    """Delta structured query over a temporal interval.
+class _BoundsQuery(VersionQuery):
+    """Version query answered only at the start and at the end of the interval."""
 
-    The result contains the multiset difference between the solution mappings
-    at the interval endpoints and the difference for each consecutive state.
-    If ``on_time`` is ``None``, the interval spans the entire dataset history.
+    _only_bounds = True
+
+
+class DeltaQuery(AgnosticQuery):
+    """Single-delta or cross-delta structured query.
+
+    A single-delta query compares the solution mappings at the start of the
+    interval with those at its end, as multisets. A cross-delta query compares
+    them at each pair of consecutive timestamps in the interval.
 
     :param query: A SPARQL query string.
     :type query: str
-    :param on_time: The time interval in the format (START, END). If one of the
-        two values is None, only the other is considered. If the interval is
-        None, the entire dataset history is considered. Dates must be in ISO
-        8601 format.
+    :param on_time: The time interval in the format (START, END), with dates in
+        ISO 8601 format. A single-delta query needs both values. In a
+        cross-delta query, a value can be None, in which case only the other is
+        considered; without an interval, the query covers the entire
+        history of the knowledge graph.
     :type on_time: Tuple[Union[str, None]], optional
+    :param cross_delta: Run a cross-delta query instead of a single-delta one.
+    :type cross_delta: bool, optional
     :param merge_aware: Follow entity histories connected by merges.
     :type merge_aware: bool, optional
     :param include_prov_metadata: Return snapshot metadata with the query results.
@@ -1614,11 +1593,13 @@ class DeltaQuery(AgnosticQuery):
         query: str,
         on_time: tuple[str | None, str | None] | None = None,
         *,
+        cross_delta: bool = False,
         merge_aware: bool = False,
         include_prov_metadata: bool = False,
         config_path: str = CONFIG_PATH,
         config_dict: dict | None = None,
     ):
+        self.cross_delta = cross_delta
         super().__init__(
             query=query,
             on_time=on_time,
@@ -1628,8 +1609,20 @@ class DeltaQuery(AgnosticQuery):
             config_dict=config_dict,
         )
 
+    def _check_interval(self) -> None:
+        start, end = self.on_time if self.on_time is not None else (None, None)
+        if start is not None and end is not None:
+            if _parse_datetime(start) > _parse_datetime(end):
+                message = "The start of the interval must not follow its end"
+                raise ValueError(message)
+        elif not self.cross_delta:
+            message = "A single-delta query needs both the start and the end"
+            raise ValueError(message)
+
     def _rebuild_relevant_graphs(self) -> None:
-        version_query = VersionQuery(
+        self._check_interval()
+        query_class = VersionQuery if self.cross_delta else _BoundsQuery
+        version_query = query_class(
             self.query,
             on_time=self.on_time,
             merge_aware=self.merge_aware,
@@ -1655,8 +1648,17 @@ class DeltaQuery(AgnosticQuery):
         ]
 
     def run_agnostic_query(self) -> tuple[dict, dict | None, dict | None]:
-        result = _build_solution_delta(self._version_results, self.on_time)
-        result["merges"] = self._reported_merge_events()
+        results = self._version_results
+        result: dict[str, list[dict] | None] = {"merges": self._reported_merge_events()}
+        if self.cross_delta:
+            result["changes"] = _consecutive_deltas(results, self.on_time)
+        else:
+            at_start, at_end = (
+                results[bound] if bound in results else []
+                for bound in cast("tuple[str, str]", self.on_time)
+            )
+            result["additions"] = _bag_difference(at_end, at_start)
+            result["deletions"] = _bag_difference(at_start, at_end)
         provenance, other_provenance = self._load_provenance(
             self.reconstructed_entities
         )

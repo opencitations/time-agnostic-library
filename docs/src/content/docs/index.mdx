@@ -4,11 +4,11 @@
 # SPDX-License-Identifier: ISC
 
 title: time-agnostic-library
-description: A Python library for performing time-travel queries on RDF datasets compliant with the OCDM provenance specification
+description: A Python library for performing time-travel queries on RDF knowledge graphs compliant with the OCDM provenance specification
 template: splash
 hero:
   title: time-agnostic-library
-  tagline: A Python library for performing time-travel queries on RDF datasets compliant with the OCDM provenance specification
+  tagline: A Python library for performing time-travel queries on RDF knowledge graphs compliant with the OCDM provenance specification
   actions:
     - text: Get started
       link: /time-agnostic-library/getting_started/
@@ -27,13 +27,16 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
     Retrieve an entity's state at a given point in time or across an interval.
   </Card>
   <Card title="Single-version structured query">
-    Run a SPARQL SELECT query on a specific version of the dataset.
+    Run a SPARQL SELECT query on a specific version of the knowledge graph.
   </Card>
   <Card title="Cross-version structured query">
-    Run a SPARQL SELECT query across all versions of the dataset.
+    Run a SPARQL SELECT query across all versions of the knowledge graph.
   </Card>
-  <Card title="Delta structured query">
-    Inspect snapshot changes and their net delta over a time interval or the entire dataset history.
+  <Card title="Single-delta structured query">
+    Compare the results of a SPARQL SELECT query at two points in time.
+  </Card>
+  <Card title="Cross-delta structured query">
+    Follow how the results of a SPARQL SELECT query change at each step of an interval or of the entire history of the knowledge graph.
   </Card>
 </CardGrid>
 

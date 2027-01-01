@@ -133,18 +133,18 @@ def test_remote_queries_match_exact_history(predicate, object_, names, indexed):
         None,
         None,
     )
-    expected_delta = {
-        "merges": None,
-        "additions": [],
-        "deletions": bindings,
-        "changes": [
-            {"start": START, "end": END, "additions": [], "deletions": bindings}
-        ]
-        if names
-        else [],
-    }
-    assert DeltaQuery(query, config_dict=config).run_agnostic_query() == (
-        expected_delta,
+    assert DeltaQuery(
+        query, on_time=(START, END), config_dict=config
+    ).run_agnostic_query() == (
+        {"merges": None, "additions": [], "deletions": bindings},
+        None,
+        None,
+    )
+    changes = [{"start": START, "end": END, "additions": [], "deletions": bindings}]
+    assert DeltaQuery(
+        query, cross_delta=True, config_dict=config
+    ).run_agnostic_query() == (
+        {"merges": None, "changes": changes if names else []},
         None,
         None,
     )
@@ -169,14 +169,7 @@ def test_remote_interval_retains_snapshot_before_threshold(indexed):
     assert DeltaQuery(
         query, on_time=(middle, END), config_dict=config
     ).run_agnostic_query() == (
-        {
-            "merges": None,
-            "additions": [],
-            "deletions": [binding],
-            "changes": [
-                {"start": middle, "end": END, "additions": [], "deletions": [binding]},
-            ],
-        },
+        {"merges": None, "additions": [], "deletions": [binding]},
         None,
         None,
     )
@@ -248,20 +241,10 @@ def test_setup_qlever_serves_history(tmp_path):
             None,
             None,
         )
-        assert DeltaQuery(query, config_path=str(config)).run_agnostic_query() == (
-            {
-                "merges": None,
-                "additions": [],
-                "deletions": [binding],
-                "changes": [
-                    {
-                        "start": START,
-                        "end": END,
-                        "additions": [],
-                        "deletions": [binding],
-                    }
-                ],
-            },
+        assert DeltaQuery(
+            query, on_time=(START, END), config_path=str(config)
+        ).run_agnostic_query() == (
+            {"merges": None, "additions": [], "deletions": [binding]},
             None,
             None,
         )

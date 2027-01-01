@@ -18,7 +18,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'time-agnostic-library',
-			description: 'A Python library for performing time-travel queries on RDF datasets compliant with the OCDM provenance specification',
+			description: 'A Python library for performing time-travel queries on RDF knowledge graphs compliant with the OCDM provenance specification',
 
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/opencitations/time-agnostic-library' },

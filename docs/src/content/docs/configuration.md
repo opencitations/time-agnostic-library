@@ -153,7 +153,7 @@ uv run python -m time_agnostic_library.qlever_setup \
     --port 7000
 ```
 
-Both input options accept several N-Quads files, so you can pass separate shards without joining them yourself. The provenance must contain the snapshots and SPARQL updates that describe the dataset history.
+Both input options accept several N-Quads files, so you can pass separate shards without joining them yourself. The provenance must contain the snapshots and SPARQL updates that describe the history of the knowledge graph.
 
 The setup builds the QLever index through Docker, starts the server, and checks that its endpoint answers a query. Docker downloads the QLever image if it is missing. Once the server responds, the setup writes `qlever_index/config.json` with both endpoints and URI search enabled. Pass that file to `VersionQuery` or `DeltaQuery`:
 

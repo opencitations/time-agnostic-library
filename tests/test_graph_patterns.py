@@ -237,7 +237,9 @@ def test_nothing_is_in_an_empty_list(config: dict):
 def test_delta_query_applies_the_filter(config: dict):
     query = _query("?s ex:cites ?x . ?x ex:title ?t FILTER(?t != 'c')")
     expected = _expected(query)
-    delta, _, _ = DeltaQuery(query, config_dict=config).run_agnostic_query()
+    delta, _, _ = DeltaQuery(
+        query, on_time=(_TIMES[0], _TIMES[-1]), config_dict=config
+    ).run_agnostic_query()
     first, last = expected[_TIMES[0]], expected[_TIMES[-1]]
     assert _solutions(delta["additions"]) == last - first
     assert _solutions(delta["deletions"]) == first - last

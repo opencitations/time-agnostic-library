@@ -277,6 +277,13 @@ def test_delta_merge_aware_compares_solution_mappings():
         merge_aware=True,
         config_dict=CONFIG_PROV_IN_TRIPLESTORE,
     ).run_agnostic_query()
+    cross_result, _, _ = DeltaQuery(
+        query,
+        on_time=(_T1, _T3),
+        cross_delta=True,
+        merge_aware=True,
+        config_dict=CONFIG_PROV_IN_TRIPLESTORE,
+    ).run_agnostic_query()
 
     def label(value):
         return {"label": {"type": "literal", "value": value}}
@@ -284,27 +291,31 @@ def test_delta_merge_aware_compares_solution_mappings():
     def ordered(bindings):
         return sorted(bindings, key=lambda binding: binding["label"]["value"])
 
-    normalized_result = {
-        **result,
+    merges = [
+        _merge_event(_T2, "c", "c", ["a", "b"]),
+        _merge_event(_T3, "d", "d", ["c"]),
+    ]
+    assert {
         "additions": ordered(result["additions"]),
         "deletions": ordered(result["deletions"]),
         "merges": _sorted_merge_events(result["merges"]),
+    } == {
+        "additions": [],
+        "deletions": [label("A"), label("B"), label("C")],
+        "merges": merges,
+    }
+    assert {
+        "merges": _sorted_merge_events(cross_result["merges"]),
         "changes": [
             {
                 **change,
                 "additions": ordered(change["additions"]),
                 "deletions": ordered(change["deletions"]),
             }
-            for change in result["changes"]
+            for change in cross_result["changes"]
         ],
-    }
-    assert normalized_result == {
-        "additions": [],
-        "deletions": [label("A"), label("B"), label("C")],
-        "merges": [
-            _merge_event(_T2, "c", "c", ["a", "b"]),
-            _merge_event(_T3, "d", "d", ["c"]),
-        ],
+    } == {
+        "merges": merges,
         "changes": [
             {
                 "start": _T1,
@@ -335,11 +346,7 @@ def test_delta_merge_aware_compares_solution_mappings():
     } == {
         "additions": [],
         "deletions": [],
-        "changes": [],
-        "merges": [
-            _merge_event(_T2, "c", "c", ["a", "b"]),
-            _merge_event(_T3, "d", "d", ["c"]),
-        ],
+        "merges": merges,
     }
 
 
@@ -352,6 +359,7 @@ def test_disabled_merge_support_issues_no_merge_queries():
         ).run_agnostic_query()
         delta_results, delta_provenance, delta_other_provenance = DeltaQuery(
             query,
+            cross_delta=True,
             config_dict=CONFIG_PROV_IN_TRIPLESTORE,
         ).run_agnostic_query()
     assert version_results == {
@@ -361,8 +369,6 @@ def test_disabled_merge_support_issues_no_merge_queries():
     assert version_provenance is None
     assert version_other_provenance is None
     assert delta_results == {
-        "additions": [],
-        "deletions": [],
         "merges": None,
         "changes": [
             {
